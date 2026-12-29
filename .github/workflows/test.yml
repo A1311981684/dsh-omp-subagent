@@ -19,6 +19,8 @@ jobs:
       - name: Syntax check
         run: node --check lib/index.js
       - name: Wrapper syntax check
-        run: bash -n bin/pi-dev
+        run: bash -n bin/omp-dev
+      - name: Cleanup script syntax check
+        run: node --check scripts/cleanup.mjs
       - name: Unit tests
         run: node --test test/

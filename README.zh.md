@@ -1,427 +1,321 @@
-# dsh-pi-subagent
+# dsh-omp-subagent
 
-<p align="center"><img src="icon.svg" width="96" height="96" alt="dsh-pi-subagent icon"></p>
+<p align="center"><img src="icon.svg" width="96" height="96" alt="dsh-omp-subagent 图标"></p>
 
 [English](README.md) | 中文
 
-把本机的 [Pi](https://pi.dev) 编码 agent 接成 DSH（DeepSeek Harness）里**可查看过程的子智能体**。
-装了它，DSH 的模型就能像调用官方的 Codex / Claude Code 子智能体一样，把一项开发任务派给 Pi，
-拿回它的最终回答；事后还能在 DSH 的子智能体目录里点开这次派活，看到任务原文、Pi 的回复
-（含 token 用量）和结束状态。
+这个插件把本机的 OMP（oh-my-pi CLI，命令 `omp`）接成 DSH 的子智能体。模型调用 `omp` 工具，把任务交给一个独立的 `omp-dev` 进程，拿回最终回答；同时在 DSH 里生成一个可打开、可查看的只读子会话，记录任务、推理、回答、工具调用和结束状态。
 
-插件自己注册 `pi` 工具（不再需要
-[`@deepseek-ai/dsh-tool-subagent`](https://www.npmjs.com/package/@deepseek-ai/dsh-tool-subagent)），
-每次调用起一个 `pi-dev` 子进程。子会话在进程启动之前就建好，Pi 的 JSON 事件流按行边收边投影：
-思考、回复、工具调用与结果、一次模型调用一个 step，时间戳是真的；父会话的目录行同样在任务
-开始时追加，所以任务还在跑，子会话就已经出现在 DSH 的子智能体目录里，点开是只读历史。
+## 为什么用这个插件
 
-## 薄壳：只做两件事
+- 继续把 DSH 当主工作区，把编码任务交给本机 OMP 执行并拿回结果，不用切终端，也不用复制粘贴 prompt；想换后端可以选 `dsh-pi-subagent` 或 `dsh-codex-subagent`，三者可以并存。
+- 每次委派都是真正的 DSH 子会话：能看到 OMP 读了什么、改了什么、跑了什么，也能把返回的 session id 传回去继续同一个 OMP 会话。
+- 默认安全边界偏保守：隔离 OMP agent 状态，只允许 `danger-full-access` 父会话，默认不读项目 `.omp` 配置、不注入 `AGENTS.md`/`CLAUDE.md`，不复制 OAuth 登录；确实需要当前目录项目说明时，再显式设 `projectInstructions: true`。
 
-怎么跑 Pi，插件几乎不管，全由 `pi-dev` 决定：
+它从 `dsh-pi-subagent` v0.3.0 派生（MIT，同作者），保留 DSH 0.4 的 `sessionData` 子会话生命周期。区别是后端换成了 OMP：`dsh-pi-subagent` 调 Pi，`dsh-codex-subagent` 调 Codex CLI，本插件调 OMP，工具名是 `omp`，并且多了 OMP 专用隔离和宿主机权限闸门。
 
-1. 每次一个临时 `PI_CODING_AGENT_DIR`，不碰 `~/.pi`；
-2. 从 Pi 自己的 `auth.json` 取凭据放进环境变量，不打印；
-3. 把固定规矩拼在任务说明前面；
-4. 钉住模型（默认 `deepseek-flash`）；
-5. Pi 自己的会话存储：插件传 `--session-id` 和 `--session-dir`，所以下一次派活可以接着用 Pi
-   的记忆；封装在不带 id 时仍然加 `--no-session`；
-6. 用 `--log` 把完整输出复制一份到文件（插件只在 `logMode: "full"` 时要求）；
-7. 跑完往派活记录里追加一行。
+## 截图
 
-插件自己只做两件事：
+![插件已安装](docs/screenshots/01-plugin-installed.png)
 
-1. **跑这次派活**：校验参数，把任务说明写进临时目录，直接起 `pi-dev`（用 `node:child_process`，
-   不依赖子进程服务），stdout 按行增量解析、stderr 只留尾部做诊断，取消时先 SIGTERM、
-   宽限期后 SIGKILL，最终回答取 Pi 最后一条非空助手消息；
-2. **边跑边投影**：先创建一个真实的 DSH 子会话（`sessionData.create` +
-   `sessions.prepare` + `data.flush` + `enter`/`announce`），在起进程之前追加开场事件和父会话的
-   `subagent/catalog` 目录行；然后每收到一条 Pi 记录就追加对应事件：一次模型调用一对
-   `step/start`…`step/end`、`assistant/message`（思考/文本/工具调用块）、每次工具执行一对
-   `tool/call` + `tool/result`，最后 `turn/end` 写真实结束原因；收尾 flush 两个会话（保留的
-   子会话不 detach、不关句柄，留给下一次复用，插件卸载时统一释放）。
+![子会话](docs/screenshots/02-child-session.png)
 
-插件不 import 任何 `@deepseek-ai/*` 包，也没有运行时依赖，只用 `node:` 内置模块。
-`tools`、`sessions`、`sessionData` 由 DSH 注入。投影每一步都是尽力而为：服务缺失或
-追加被拒时只记一条 warn，派活结果照常返回。
+![续跑后的子会话](docs/screenshots/03-child-session-continued.png)
 
-## 要求
+这三张图来自单独的演示 profile 和临时 `/tmp` 项目。图中是插件页和只读子会话的轨迹视图；侧栏、本机源码路径和其他 profile 数据都已裁掉。
 
-- **Node.js** `^22.19.0 || >=24.0.0`，**DSH** `>= 0.4.0-rc.1 < 0.5.0`。
-- 本机装了 **Pi CLI**，能当 `pi` 用（或通过 `PI_BIN` 指定）。
-- 有一个 **`pi-dev` 封装**：可以用下面自带的 `bin/pi-dev`，也可以用任意可执行文件；
-  默认找 `~/.dsh/bin/pi-dev`，放别处就配 `command`。
+## 先看风险：OMP 能碰宿主机
 
-### `pi-dev` 的契约
+**OMP 继承当前用户的文件和进程权限，没有操作系统沙箱。** `cwd` 不是写入边界：OMP 可以读写当前用户能访问的任何文件，也可以启动本机进程。
 
-插件不懂 Pi 的参数，只认这份契约：
+所以本插件只允许父会话处于 `danger-full-access` 时启动 OMP。默认的 `workspace-write` 会话和 `read-only` 会话都会被拒绝。没有绕过开关，服务缺失、报错或返回非法模式也一律拒绝。每次调用都会重新检查，包括续跑。
 
-| 部分 | 含义 |
-| --- | --- |
-| `--brief <文件>` | 任务说明文件，总会传。 |
-| `--cwd <目录>` | 工作目录，总会传；子进程也在这个目录下跑。 |
-| `--log <文件>` | 完整输出日志，只在 `logMode: "full"` 时传。上级目录可能还不存在。 |
-| `--model <名字>` | 可选，配了才传。 |
-| `--thinking <档位>` | 可选，配了才传。 |
-| `--tools <工具表>` | 可选，配了才传。 |
-| `--mode <text\|json>` | 投影开启（默认）且封装的 `--help` 里提到这个参数时，传 `--mode json`。投影关闭、或帮助里没这个参数时不传，封装保持纯文本行为（见「会话投影」）。 |
-| `--session-id <id>` | 要续跑的 Pi 会话（不存在就创建）。总与 `--session-dir` 一起传，且不会同时传 `--no-session`。 |
-| `--session-dir <目录>` | Pi 存放和查找该会话的目录。 |
-| `--help` | 每次开启投影的派活前先探测一次（stdin 忽略、短超时），据此决定能不能安全地传 `--mode json`。 |
-| `--approve` | 可选，配了才传。 |
-| 其它参数 | 配的 `args`，原样追加在最后。 |
-| **stdout** | 最终回答，DSH 把它当作子智能体的输出交给上层。 |
-| **退出码** | `0` 算成功（`completed`）；非 0 算 `error`，stderr 变成诊断信息（只留尾部，4096 字节以内）。 |
-| **stderr** | 进度和报错，不当回答用。 |
+默认 `--approval-mode` 是 `yolo`，因为无人值守跑编码任务时，需要让 OMP 直接改文件、跑命令。`yolo` 不会增加任何 OS 沙箱。`write` 会拦住 bash；`always-ask` 和 `always-ask-cached` 在无人值守时可能一直等输入。
 
-满足这份契约的最小封装：
+## 插件做什么
 
-```bash
-#!/usr/bin/env bash
-# ~/.dsh/bin/pi-dev —— 每次派活跑一次 Pi。
-set -euo pipefail
+插件注册一个 `omp` 工具。每次调用起一个 `omp-dev` 包装脚本，由它负责 OMP 的运行环境；插件自己负责 DSH 子会话和进程生命周期：
 
-PI_BIN=${PI_BIN:-pi}
-brief="" cwd="$PWD" log="" session_id="" session_dir=""
-model="" thinking="" tools="" mode="text" approve=0
+1. **跑任务**：校验参数、检查父会话权限和子会话归属，把任务说明写进临时目录，在独立进程组里启动 `omp-dev`，边收边解析 stdout 的 NDJSON，最后返回 OMP 的最终回答。
+2. **实时投影**：先按 DSH 0.4 的流程建好子会话（`sessionData.create` → `sessions.prepare` → `data.flush` → `enter`/`announce`），追加开头事件和父会话的 `subagent/catalog` 行，再启动 OMP。之后把 OMP 的每条记录投影成 DSH 事件：每次 OMP turn 对应一个 step，助手内容映射成推理、文本和工具调用，`tool_execution_end` 映射成工具结果，最后补上 `turn/end`。
 
-while [ $# -gt 0 ]; do
-  case "$1" in
-    --brief)    brief=$2; shift 2 ;;
-    --cwd)      cwd=$2; shift 2 ;;
-    --log)      log=$2; shift 2 ;;
-    --session-id) session_id=$2; shift 2 ;;
-    --session-dir) session_dir=$2; shift 2 ;;
-    --model)    model=$2; shift 2 ;;
-    --thinking) thinking=$2; shift 2 ;;
-    --tools)    tools=$2; shift 2 ;;
-    --mode)     mode=$2; shift 2 ;;
-    --approve)  approve=1; shift ;;
-    *) echo "pi-dev: 不认识的参数：$1" >&2; exit 2 ;;
-  esac
-done
+投影失败不会影响派活结果。DSH 服务缺失、append 被拒或输出不是合法 NDJSON 时，插件只记警告，任务照样跑完。插件不导入任何 `@deepseek-ai/*` 包，也不加运行时 npm 依赖，只用 `node:` 内置模块。
 
-[ -n "$brief" ] || { echo "pi-dev: 缺少 --brief" >&2; exit 2; }
+## 前置条件
 
-args=(--print)
-if [ -n "$session_id" ]; then
-  args+=(--session-id "$session_id" --session-dir "${session_dir:-$HOME/.dsh/pi-sessions}")
-else
-  args+=(--no-session)
-fi
-[ "$mode" = text ] || args+=(--mode "$mode")
-[ -n "$tools" ] && args+=(--tools "$tools")
-[ -n "$model" ] && args+=(--model "$model")
-[ -n "$thinking" ] && args+=(--thinking "$thinking")
-[ "$approve" = 1 ] && args+=(--approve)
-
-prompt=$(cat "$brief")
-cd "$cwd"
-
-if [ -n "$log" ]; then
-  mkdir -p "$(dirname "$log")"
-  set +e
-  "$PI_BIN" "${args[@]}" "$prompt" 2>&1 | tee "$log"
-  exit "${PIPESTATUS[0]}"
-fi
-
-exec "$PI_BIN" "${args[@]}" "$prompt"
-```
-
-想加固定规矩、临时状态目录、模型钉死之类的东西，都加在这个封装里。只要上面这份契约不变，
-插件就不用改。`--help` 里不提 `--mode`（或者忽略它、只打纯文本）的封装也能用：插件按文本
-模式跑，把整段 stdout 当回答，投影自动降级（见「会话投影」）。
-
-### 自带 `pi-dev` 封装
-
-`bin/pi-dev` 是作者本机那套封装的便携版。`package.json` 把它声明成 bin，包管理器安装
-这个包时会把它链接成 `pi-dev` 命令。它保持上面的契约（包括 `--mode text|json`），另外做了这些事：
-
-- 每次运行一个临时 `PI_CODING_AGENT_DIR`，不碰 `~/.pi`；
-- 从 `$HOME/.pi/agent/auth.json` 取 DeepSeek key 放进 `DEEPSEEK_API_KEY`（不打印；
-  环境里已经有了就用环境里的），没有就提示先跑 `pi auth login deepseek`；
-- 把 `rules/PI-DEV-RULES.md` 拼在任务说明前面——这是作者自己的固定规矩，插件本身
-  不需要它；用别的封装或者不想要这份规矩，忽略这个文件和这个封装即可；
-- 钉住 `deepseek-flash` 模型、给一份默认工具表；
-- `--session-id <id>` / `--session-dir <目录>` 续跑（或创建）那个已存的 Pi 会话，不再加
-  `--no-session`；没给 `--session-dir` 时用 `$PI_DEV_SESSION_DIR` 或
-  `$HOME/.dsh/pi-sessions`；没给 `--session-id` 时仍保持原来的 `--no-session` 行为；
-- 把 `--mode text|json` 透传给 Pi：默认 `text` 完全不传 `--mode`，`json` 让 Pi 输出 NDJSON
-  事件流（投影开启时插件要的就是这个）；
-- 传 `--log` 时用 `tee` 复制完整输出；
-- 每次运行往派活记录 `${PI_DEV_RECORD_DIR:-$HOME/.dsh}/pi-delegations.log` 追加一行；
-- 退出码原样透传。
-
-| 环境变量 | 默认值 | 含义 |
-| --- | --- | --- |
-| `PI_BIN` | `pi`（走 `PATH`） | 要跑的 Pi 可执行文件。 |
-| `PI_DEV_RULES` | `<封装真实目录>/../rules/PI-DEV-RULES.md` | 拼在任务说明前的固定规矩（先解析封装自己的软链）。 |
-| `PI_DEV_RECORD_DIR` | `$HOME/.dsh` | 派活记录目录，写 `pi-delegations.log`。 |
-| `PI_DEV_MODEL` | `deepseek-flash` | 默认钉住的模型。 |
-| `PI_DEV_SESSION_DIR` | `$HOME/.dsh/pi-sessions` | 没传 `--session-dir` 时 `--session-id` 的默认存储目录。 |
-
-插件的默认 `command` 仍然是 `$HOME/.dsh/bin/pi-dev`。想用自带封装，就把它复制到这个位置
-（或者建软链——封装会先把自己的软链解析成真实路径，包里的 `rules/PI-DEV-RULES.md` 照样
-找得到），或者把
-`command` 指到包里的 `bin/pi-dev`（例如 `<...>/node_modules/dsh-pi-subagent/bin/pi-dev`）。
-你自己已经有 `pi-dev` 的话，把 `command` 指向它就行，插件只认上面那份契约。
+- DSH `>=0.4.0-rc.1 <0.5.0-0`。
+- Node.js `^22.19.0 || >=24.0.0`。
+- 本机安装 OMP CLI，命令 `omp` 能跑（建议先试 `omp --version`）。插件不绑定 OMP 小版本；OMP 的事件格式可能随上游变化。
+- 父会话必须是 `danger-full-access`。默认 `workspace-write` 会被拒绝，并提示切换到完全访问。
 
 ## 安装
 
-这个包是 DSH bundle：`package.json` 里声明了 `dsh.bundle.patch = ./cordis.patch.yml`。
-装上包就够了，patch 会把插件挂上——它自己注册 `pi` 工具、自己投影子会话，网页
-「插件 → 已安装插件」里也会出现它的卡片。
+这个包是 DSH bundle：`package.json` 里声明了 `dsh.bundle.patch = ./cordis.patch.yml`。装上包，插件就会挂载并注册 `omp` 工具。
 
 ```bash
 # 从 npm 装
-dsh plugin --profile web add dsh-pi-subagent
+dsh plugin --profile web add dsh-omp-subagent
 
 # 从 GitHub 装
-dsh plugin --profile web add git+https://github.com/A1311981684/dsh-pi-subagent.git
+dsh plugin --profile web add git+https://github.com/A1311981684/dsh-omp-subagent.git
 
 # 从本地目录装
-dsh plugin --profile web add file:/path/to/dsh-pi-subagent
+dsh plugin --profile web add file:/path/to/dsh-omp-subagent
 ```
 
-也可以把它写进 profile 的 `~/.dsh/profiles/<名字>/package.json`，让 profile 从自己的
-`node_modules` 里找：
+也可以写进 profile 清单 `~/.dsh/profiles/<name>/package.json`：
 
 ```json
 {
   "dependencies": {
-    "dsh-pi-subagent": "git+https://github.com/A1311981684/dsh-pi-subagent.git"
+    "dsh-omp-subagent": "git+https://github.com/A1311981684/dsh-omp-subagent.git"
   },
   "dsh": {
     "profile": {
-      "bundles": ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "dsh-pi-subagent"]
+      "bundles": ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "dsh-omp-subagent"]
     }
   }
 }
 ```
 
-装完重启 DSH（或者等 HMR 重载），模型就多了一个 `pi` 工具。
-只要 `pi-dev` 自己能找到 Pi 的凭据，就不需要额外的环境变量。
+装完重启 DSH（或等 HMR 重载），模型就会多出 `omp` 工具。
 
-想自己手写挂载、顺手配几个参数，就把下面这段加到 profile 的 `cordis.patch.yml`。
-一行就够：插件自己注册 `pi` 工具，不再需要 `@deepseek-ai/dsh-tool-subagent`。
+插件默认直接执行包内自带的 `bin/omp-dev`，不需要先在本机另外装包装脚本。包本身也声明了 `omp-dev` 命令；想在终端里直接用，可以全局安装，或者建一个可选的软链，例如 `~/.dsh/bin/omp-dev` 指向包里的 `bin/omp-dev`。插件启动不依赖这个软链。想换成自己的包装脚本，就在 profile 的 `cordis.patch.yml` 里改 `command`：
 
 ```yaml
 - insert:
-    - id: subagent-pi
-      name: dsh-pi-subagent
+    - id: subagent-omp
+      name: dsh-omp-subagent
       config:
-        # command: /usr/local/bin/pi-dev
-        # model: deepseek-flash
-        # tools: read,bash,edit,write,grep,find,ls
-        # logDir: /home/me/.dsh/pi-logs
-        # logMode: summary
-        # sessionDir: /home/me/.dsh/pi-sessions
-        # graceMs: 5000
+        # command: /absolute/path/to/omp-dev
+        # approvalMode: yolo
+        # isolate: true
+        # projectInstructions: false
         # projection: true
 ```
 
+## OMP 怎么跑
+
+### 默认隔离 agent 目录
+
+默认 `isolate: true`，每次运行都新建一个私有临时目录：
+
+- scratch 目录权限是 `700`，子进程的 `PI_CODING_AGENT_DIR` 指向里面的 `agent` 目录。
+- 只从源 agent 目录复制 `config.yml` 和 `models.yml`（存在才复制）。`APPEND_SYSTEM.md`、`agent.db`、历史会话、缓存、插件目录和技能目录都不复制。
+- 凭据先用源目录执行 `omp auth export`，再用本机 Node 过滤：只保留 `credential.type === "api_key"` 且不带 `refresh` 字段的条目，然后通过管道直接喂给隔离目录的 `omp auth import -`。`omp auth import` 会把选中的 API key 写进临时 agent 目录里的 OMP 凭据库 `agent.db`；该目录位于 `700` 的 scratch 中，插件会在进程组退出后删除整个 scratch（正常结束、出错、取消和 SIGKILL 兜底都包含）。凭据不会打印到 stdout、stderr、日志或记录文件。OAuth 和带 refresh 的条目会被丢掉，避免 OMP 刷新时把本机真实登录踢掉。
+- `auth export` 的 stderr 会被屏蔽。导出或导入失败时，只打一行通用警告，任务继续跑；环境变量里已有的 key 仍然可用。如果源目录只有 OAuth 登录，默认隔离模式无法认证，需要给 provider 的 API key 环境变量，或者用 `--share-agent`。
+- OMP 使用 `--untrusted-project`，所以项目里的 `.omp` 配置、项目规则、扩展、prompts 和 skills 都不会加载。默认情况下，包装脚本不读取也不注入 `$cwd/AGENTS.md` 和 `$cwd/CLAUDE.md`。只有显式设置 `projectInstructions: true`（包装脚本参数 `--project-instructions`）时，才读取当前目录的这两个文件（不递归；不存在就跳过），放进固定规矩之后、本次任务之前的“项目说明文件”段。开启后仓库内容会进入 `yolo` OMP 的 prompt，只应对可信仓库启用。隔离目录中没有全局 `APPEND_SYSTEM.md`，因此它也不会加载。
+- 包装脚本在 state 目录写一个临时 overlay 配置，关闭 OMP 自动更新和 autolearn（`update.auto: false`、`autolearn.enabled: false`），并用第一个 `--config` 传给 OMP；用户自己传的 `--config` 文件排在后面，可以覆盖它。
+- 包装脚本先取 `OMP_DEV_AGENT_DIR`（没有则取 `PI_CODING_AGENT_DIR`，再没有则 `$HOME/.omp/agent`）作为源目录，再 unset `OMP_PROFILE`、`PI_CODING_AGENT_SESSION_DIR` 和 `PI_CONFIG_DIR`，避免 profile 或宿主变量绕开所选目录。`DEEPSEEK_API_KEY` 等 provider key 会保留。本插件不支持 OMP profile；要指定源目录请用 `OMP_DEV_AGENT_DIR`。
+
+包装脚本不改全局 `umask`，所以 OMP 往项目里写文件时仍按用户平时的权限来。日志和派活记录会明确设成 `600`，scratch 目录是 `700`，会话目录会创建或收紧为 `700`。OMP 自己写出的会话文件不保证是 `600`（可能是 `664`），所以靠 `700` 的目录阻止其他用户访问；不要为了改会话文件权限去设全局 umask。
+
+`--share-agent`（配置里是 `isolate: false`）不建临时 agent 目录，也不设置 `PI_CODING_AGENT_DIR`，直接用调用者的真实 agent 目录。state 目录仍然存在，但只用来放临时 overlay，并在脚本退出时删除。好处是 OAuth 登录、用户配置和全局提示都能用；代价是也会加载用户全局 `APPEND_SYSTEM.md`，并且 OMP 可能更新真实的 agent 状态和凭据库。默认不要开。
+
+### `omp-dev` 包装脚本契约
+
+| 参数 | 含义 |
+| --- | --- |
+| `--brief <file\|->` | 必填。任务说明文件；传 `-` 从 stdin 读。包装脚本会把固定规矩拼在前面。 |
+| `--cwd <dir>` | 必填。子进程的工作目录。 |
+| `--model <model>` | 可选。传给 `omp --model`；不给就用 OMP 自己的配置。 |
+| `--thinking <level>` | 可选。传给 `omp --thinking`。 |
+| `--tools <list>` | 允许的内置工具。默认 `read,bash,edit,write,grep,glob,todo,wait`。 |
+| `--mode text\|json` | `json` 让 stdout 输出 NDJSON，并给 OMP 传 `--mode json`；`text` 完全不传 `--mode`。 |
+| `--log <file>` | 把 stdout 和 stderr 分别 tee 到同一个 `600` 文件，stdout 保持干净。 |
+| `--session-id <id>` | 新建指定 id 的 OMP 会话。和 `--resume` 互斥。 |
+| `--resume <id>` | 续跑指定 id 的 OMP 会话。和 `--session-id` 互斥。 |
+| `--session-dir <dir>` | 会话目录。必须同时给 `--session-id` 或 `--resume`，默认 `$HOME/.dsh/omp-sessions`，权限保持 `700`。 |
+| `--approval-mode <mode>` | `always-ask`、`always-ask-cached`、`write`、`yolo`，默认 `yolo`。 |
+| `--project-instructions` | 显式 opt-in。读取 `$cwd/AGENTS.md` 和 `$cwd/CLAUDE.md`（只读当前目录，不递归），放进固定规矩之后、本次任务之前；默认关闭。`--untrusted-project` 始终传给 OMP。 |
+| `--share-agent` | 不建隔离目录，直接用源 agent 目录。 |
+| `--config <path>` | 可重复。OMP 配置 overlay 文件路径；排在包装脚本内置 overlay 之后，因此可以覆盖它。 |
+| `--max-time <duration>` | 可选。传给 `omp --max-time`（例如 `5m`），没有默认时限；不能以 `-` 开头，不能含控制字符。 |
+| `-h`、`--help` | 打印用法。投影开启时，插件每次运行前探测一次里面有没有 `--mode`。 |
+
+不带任何 session 参数时，包装脚本给 OMP 传 `--no-session`；带 `--session-id` 时传 `--session-id <id> --session-dir <dir>`；带 `--resume` 时传 `--resume <id> --session-dir <dir>`。插件的新委派只用 `--session-id`，续跑只用 `--resume`。**续跑不能用 `--session-id`**：OMP 遇到不存在的 `--session-id` 可能静默新建，而 `--resume` 会明确报错。
+
+OMP 命令参数顺序固定：
+
+```text
+omp -p --cwd <cwd> --untrusted-project <session args> --no-tools --tools <list> \
+  --no-skills --no-rules --no-extensions --no-lsp \
+  --approval-mode <mode> [--mode json] [--model ...] [--thinking ...] [--max-time ...] \
+  [--config ...]...
+```
+
+第一个 `--config` 是包装脚本的临时 overlay；用户提供的 `--config` 路径排在它后面。包装脚本会设 `OMP_SKIP_SETUP=1` 和 `PI_SKIP_VERSION_CHECK=1`，并通过 overlay 关闭 OMP 自动更新和 autolearn。
+
+| 环境变量 | 默认值 | 含义 |
+| --- | --- | --- |
+| `OMP_BIN` | `omp` | 要执行的 OMP 可执行文件。 |
+| `OMP_DEV_RULES` | `<封装真实目录>/../rules/OMP-DEV-RULES.md` | 拼在任务说明前的固定规矩（先解析封装自己的软链）。 |
+| `OMP_DEV_AGENT_DIR` | `${PI_CODING_AGENT_DIR:-$HOME/.omp/agent}` | 源 agent 目录，用来复制配置和导出 API key；在改子进程环境前先记下来。 |
+| `OMP_DEV_SESSION_DIR` | `$HOME/.dsh/omp-sessions` | 没传 `--session-dir` 时的默认会话目录。 |
+| `OMP_DEV_RECORD_DIR` | `$HOME/.dsh` | 派活记录目录，写 `omp-delegations.log`。 |
+| `OMP_DEV_MODEL` | — | 可选默认模型；空表示用 OMP 自己的配置。 |
+| `OMP_DEV_TOOLS` | `read,bash,edit,write,grep,glob,todo,wait` | 默认内置工具列表。 |
+| `OMP_DEV_APPROVAL_MODE` | `yolo` | 默认审批模式。 |
+
+每次运行走到包装脚本末尾时，会往 `${OMP_DEV_RECORD_DIR:-$HOME/.dsh}/omp-delegations.log` 追加一行：退出码、模型、cwd、起止时间和任务说明第一行的前 60 个字符。记录文件权限 `600`，不含凭据。
+
 ## 配置
 
-所有配置项都可以不填，bundle patch 一个都不传。
+所有字段都可选，bundle 默认不传任何配置。配置在挂载时校验，写错会在加载时直接报错，不会拖到第一次派活。
 
-| 配置项 | 默认值 | 说明 |
+| 字段 | 默认值 | 说明与约束 |
 | --- | --- | --- |
-| `command` | `$HOME/.dsh/bin/pi-dev` | 要跑的封装。放别处就改这里。 |
-| `args` | `[]` | 追加在最后的额外参数。 |
-| `model` | — | 填了就传 `--model`；不填由封装自己决定。 |
-| `thinking` | — | 填了就传 `--thinking`。 |
-| `tools` | — | 填了就传 `--tools`。 |
-| `approve` | `false` | 为 `true` 就传 `--approve`。 |
-| `projection` | `true` | 把每次派活投影成 DSH 子会话。`false` 完全不投影，也不给封装传 `--mode`。 |
-| `labelPrefix` | `pi · ` | 加在每个新子会话 label 前面的前缀，方便在面板里和其他后端的记录区分。设成 `''` 就关掉。只影响之后新建的记录；已有记录和 `pi_recover_legacy` 回填的记录不变。 |
-| `recoverLegacy` | `false` | 注册维护工具 `pi_recover_legacy`，把旧的 `mode: "external"` 派活回填成真实子会话。默认关，见 [旧派活回填（维护工具）](#旧派活回填维护工具)。 |
-| `logMode` | `summary` | `summary`（默认）插件自己写精简日志：任务首行、最终回答、每个工具一行、usage/stopReason/子会话 id。`full` 让封装 tee 完整输出（`--log`），JSON 模式下就是原始事件流，可能几十 MB。 |
-| `logDir` | `$HOME/.dsh/pi-logs` | 日志放这里，文件名是 `<YYYYMMDD-HHmmss>-<id 前 8 位>.log`。 |
-| `sessionDir` | `$HOME/.dsh/pi-sessions` | 续跑时要复用的 Pi 会话放这里，作为 `--session-dir` 传给封装。 |
-| `graceMs` | `5000` | 取消子进程时的 SIGTERM → SIGKILL 宽限期（毫秒）。 |
-| `maxOutputBytes` | `262144` | 单条输出（stdout 和 stderr 各算一条）在内存里的上限，超了留尾部。 |
+| `command` | 包内 `bin/omp-dev` | 要执行的包装脚本，必须是非空字符串。可以改成 `~/.dsh/bin/omp-dev` 或其他兼容封装。 |
+| `args` | `[]` | 追加在插件参数后面的额外参数，必须是字符串数组。 |
+| `model` | — | 设置后传 `--model`；不能以 `-` 开头，不能含控制字符。 |
+| `thinking` | — | 设置后传 `--thinking`；不能以 `-` 开头，不能含控制字符。 |
+| `maxTime` | — | 可选。传给 `--max-time`，用于限制重试和长任务耗时；省略时不设默认超时。不能以 `-` 开头，不能含控制字符。 |
+| `tools` | `read,bash,edit,write,grep,glob,todo,wait` | 内置工具白名单。必须非空，不能含换行或 NUL。 |
+| `projection` | `true` | `false` 时不建子会话、不探测 `--mode`、不传 `--mode json`；任务照常跑，宿主权限闸门照常检查。 |
+| `approvalMode` | `yolo` | 只能是 `always-ask`、`always-ask-cached`、`write`、`yolo`，传给 `--approval-mode`。 |
+| `isolate` | `true` | `false` 时给包装脚本传 `--share-agent`，直接用源 agent 目录。 |
+| `projectInstructions` | `false` | `true` 时给包装脚本传 `--project-instructions`，读取并注入当前目录的 `AGENTS.md`/`CLAUDE.md` 到 `yolo` OMP prompt；只应对可信仓库开启。 |
+| `labelPrefix` | `omp · ` | 新子会话标签的前缀。不能含控制字符；设为 `""` 可关闭。 |
+| `logMode` | `summary` | `summary` 由插件写精简日志；`full` 把 `--log` 交给包装脚本，保留完整输出。 |
+| `logDir` | `$HOME/.dsh/omp-logs` | 日志目录，创建时尽量设为 `700`。 |
+| `sessionDir` | `$HOME/.dsh/omp-sessions` | OMP 会话目录，传 `--session-dir`，权限保持 `700`。 |
+| `graceMs` | `5000` | 取消时 SIGTERM 到 SIGKILL 的宽限期，正有限数。 |
+| `maxOutputBytes` | `262144` | 内存中每路输出保留的尾部上限，正有限数。 |
+| `maxLineBytes` | `33554432`（32 MiB） | stdout 单行超过此长度时丢弃并记警告，正有限数。 |
 
-配置在挂载时就检查，配错当场报错，不会拖到第一次派活。规则：`graceMs` 和
-`maxOutputBytes` 必须是正有限数，`command`、`logDir`、`sessionDir` 必须是非空字符串，
-`logMode` 只能是 `"summary"` 或 `"full"`，`args` 必须是字符串数组，
-`approve`/`projection`/`recoverLegacy` 必须是布尔，`labelPrefix` 必须是不含控制字符的字符串（可以为空）。
+没有 `approve` 配置，没有历史回填工具，也没有任何宿主机访问绕过开关。
 
-## 会话投影
+## 工具参数和返回值
 
-每次派活除了返回结果，还会在 DSH 里生成一个真实的子会话（投影第 2 期：边跑边投影）。
-**先建子会话、再起进程**，然后来一条 JSON 记录投影一条：
+`omp` 工具的参数：
 
-1. `sessionData.create(childId, { cwd, parentSession, origin: 'subagent', delegationDepth })`，
-   深度取父的 + 1，然后 `sessions.prepare(data, { mode: 'create' })`、`await data.flush()`、
-   `enter`、`announce`——和 `dsh-agent-loop` 里一样的顺序。可写数据归插件所有，开场失败或
-   被取消时先 detach 并关闭它，再继续派活；
-2. 进程还不存在时先追加开场事件：`turn/start`（DSH 的第 1 个 turn）、`subagent/descriptor`
-   （第 3 版，`mode: 'one-shot'`，`provider: 'pi'`，带 label）、任务原文 `user/message`；
-   紧接着追加父会话的 `subagent/catalog` 目录行（第 0 版），于是 Pi 刚开工目录里就有这一行；
-3. stdout 按行增量解析（半行自己缓冲；单行超过 2 MiB 直接丢弃并 warn），每条记录映射成事件：
-   - `turn_start` 开一个新 step（`step/start`）——Pi 的 turn 对应 DSH 的 **step**，不是 turn；
-   - 助手 `message_end` 在当前 step 里追加 `assistant/message`：`thinking` → `reasoning` 块、
-     text 原样保留、`toolCall` → `tool-call`（参数只序列化一次，作为 DSH 要的原始 JSON 字符串），
-     带该 step 的 `usage`，`stream` 为空；随后每个工具调用追加 `tool/call`，参数串与块里**完全一致**；
-   - `tool_execution_end` 追加 `tool/result`：内容取结果里的 text 块拼接，没有就用序列化的
-     structuredContent，`isError` 透传，走 surface append；
-   - `turn_end` 关掉这个 step——还有没结算的工具调用就先补一条 error 结果，所以 step 不会
-     带着未结算的调用关闭；
-   - `agent_end`/`agent_settled` 只记下的中止标志；真正的 `turn/end`（`completed` / `aborted` /
-     `error`）在子进程退出后统一追加；
-4. 最后 flush 两个会话；子会话保留为 live（不 detach、可写 `SessionData` 仍开着），下一次
-   调用可以直接追加新 turn，插件卸载时统一关闭数据。
+| 参数 | 必填 | 含义 |
+| --- | --- | --- |
+| `prompt` | 是 | 给 OMP 的完整任务。OMP 看不到当前 DSH 对话，除非通过 `session` 续跑上一次子会话。 |
+| `cwd` | 否 | 绝对路径，目录必须存在。不传就用父会话的 cwd。续跑必须使用原目录；要换目录请新建委派。OMP 没有 OS 沙箱，所以 `cwd` 不是写入边界。 |
+| `label` | 否 | 子会话短标签。不传就用 `prompt` 第一行非空文本；加前缀后最多 60 个字符。 |
+| `session` | 否 | 之前由本插件返回的子会话 id。传了就把新任务追加为同一个子会话的下一轮，并让 OMP 续跑自己的会话。 |
 
-这个顺序不是好看：持久化日志回读时会逐条校验关系。`step/end` 时若还有已登记未结算的
-`tool/call` 会被拒；`turn/end` 时若还有打开的 step 会被拒；`tool/call` 的参数串必须和
-`tool-call` 块里的字符串一模一样；`step` 号必须在打开的 turn 里从 1 连续递增。正常结束、失败、
-取消都走同一个收尾函数，所以日志总是括号配对、并有一个 `turn/end`。
+工具返回对象：
 
-能看到什么：任务一开始，子智能体目录里就多一行；点开是任务原文、Pi 的思考与回复、工具调用
-（参数与结果）、每个 step 的 token 用量（`inputTokens`/`outputTokens` 以及 Pi 报的
-cache/reasoning 计数）、真实的耗时与时间戳、运行结束状态。日志是持久化的，DSH 重启后依然
-看得见。
+| 字段 | 含义 |
+| --- | --- |
+| `output` | OMP 最后的助手文本；没有文本时为空字符串。 |
+| `childSessionId` | DSH 子会话 id；没投影或投影失败时为空字符串。 |
+| `session` | 和 `childSessionId` 相同，传回去即可续跑。 |
+| `logPath` | 写出的日志路径；写失败时为空字符串。 |
+| `stopReason` | `completed`、`error` 或 `aborted`。 |
+| `diagnostic` | 出错时存在：退出码/启动错误、OMP 自报错误和 stderr 尾部，总长不超过 4096 字节。 |
 
-**限制。**
+工具渲染给模型的文本会带上最终回答、诊断、未完成时的状态、子会话 id 和续跑提示，以及完整输出路径。
 
-- **子会话没有独立 Stop**。只有主对话里取消派活才会中止工具调用：SIGTERM 掉 Pi（宽限期后
-  SIGKILL），并把子会话的 turn 收成 `aborted`。网页把子会话当只读历史展示，没有单个子会话的
-  停止按钮。独立 Stop 需要可续跑的 activation 形态，这期不做，留给以后。
-- **保留的子会话在插件卸载前一直是 live**。复用靠的就是这一点，所以 DSH 里会一直看到这行。
-  DSH 重启后就不能续了：插件只认自己进程里开过的会话。
+## 会话投影和续跑
 
-## 会话复用
+开启投影时，插件按 DSH 0.4 的顺序建子会话：
 
-每个 `pi` 结果都带 `session`（子会话 id）。下一次调用把它传回来就是续跑：
+1. `sessionData.create(childId, { cwd, parentSession, origin: 'subagent', delegationDepth })`，深度是父会话深度加一；
+2. `sessions.prepare(data, { mode: 'create' })`、`await data.flush()`、`sessions.enter`、`sessions.announce`；
+3. 启动 OMP 前先追加 `turn/start`、`subagent/descriptor`（v3，`mode: 'one-shot'`，`provider: 'omp'`，label）、用户任务 `user/message`，再往父会话追加 `subagent/catalog`（v0），这样 OMP 还在跑时子会话就能在列表里看到；
+4. OMP 每输出一条 JSON 记录，就实时转成 DSH 事件。
 
-- 同一个 DSH 子会话追加一个新 turn（编号 = 已记录的最后一个 turn + 1），带自己的任务原文和
-  自己的 step 编号（每个 turn 的 step 从 1 开始）；不会再写 `subagent/descriptor`，也不会再写
-  父会话的 `subagent/catalog`；
-- Pi 用 `--session-id <id> --session-dir <sessionDir>` 起进程，Pi 自己的对话（读过的文件、
-  做过的决定、工具历史）都还在，一般更省 token，也不用重读项目；
-- 子会话在每次 run 结束后保留（flush 但不 detach、不关闭可写数据），直到下一次续跑或插件
-  卸载时由 `ctx.effect` detach 并关闭数据；
-- 只有在本进程里开过的会话能续。DSH 重启后插件会返回清楚的错误：
-  `session <id> is not continuable in this host process; omit session to start a new one`；
-- 同一个 session 同一时间只能跑一个任务；并发调用会报
-  `session <id> is already running`。
+| OMP 记录 | DSH 投影 |
+| --- | --- |
+| `turn_start` | 打开一个 `step/start`（一次 OMP turn 对应一个 DSH step）。 |
+| 助手 `message_end` | 写入 `assistant/message`，并从消息的 `stopReason`/`errorMessage` 更新最后状态。`thinking` 变 `reasoning`，`text` 保留，`toolCall` 变 `tool-call` 并额外写一条 `tool/call`。错误消息没有 content 时补一个 `OMP error: <errorMessage>` 文本块。 |
+| `tool_execution_end` | 写入 `tool/result`，带工具文本或序列化后的结构化内容，原样保留 `isError`。缺少 `durationMs` 时用 `tool_execution_start` 的时间差补上；没有开始记录保持 0。 |
+| `turn_end` | 关闭 `step/end`，并从重复的助手消息里再读一次 `stopReason`/`errorMessage`；还有未结算的工具调用时，先补一条错误结果，保证不留悬空调用。 |
+| `agent_end` / `agent_settled` | 只作辅助。OMP 19.8.x 的 `agent_end` 没有 `aborted` 字段，不用它判断完成或取消。 |
+| 进程退出或取消 | 最后写一条 `turn/end`，综合退出码、OMP 最后一条消息状态和取消信号，原因可以是 `completed`、`aborted` 或 `error`。 |
 
-Pi 自己的会话文件会堆在 `sessionDir` 下；它们不是 DSH 日志，清理脚本不会删。
+最终状态看 `message_end` 和 `turn_end` 里的 `message`，不看 `agent_end`。OMP 进程退出码是 0、但最后消息是 `stopReason: "error"` 时，工具仍返回 `error`，错误文案写入 `turn/end` 的 error 和 `diagnostic`，不会记成 completed；最后消息是 `aborted`、即使没有 `agent_end`，也仍返回 `aborted`。一次失败后 OMP 通过 `auto_retry_start` 重试并最终成功时，最终状态是 completed，之前的错误尝试仍可投影；最后一次仍是 error 则最终为 error。错误文案不会当成正常 `output`，只在空内容时补进子会话的 `OMP error: ...` 文本块。
 
-**降级。** 投影是尽力而为的，永远不会影响派活本身：
+用量映射：OMP 的 `input` → `inputTokens`，`output` → `outputTokens`，`cacheRead` → `cacheReadTokens`，`cacheWrite` → `cacheWriteTokens`；`reasoningTokens` 和旧字段 `reasoning` 都映射到 DSH 的 `reasoningTokens`，两个都有时用 `reasoningTokens`。空输出、不是 NDJSON 的输出、包装脚本不支持 `--mode` 时，只降级成纯文本投影，不会重跑任务。超过 `maxLineBytes`（默认 32 MiB）的单行会丢弃并记警告；诊断尾部最多 4096 字节；收集的输出尾部受 `maxOutputBytes` 限制。
 
-- 起进程前先跑一次 `pi-dev --help`（stdin 忽略、短超时）探测 `--mode`；帮助里没提这个参数的
-  封装按**文本模式**跑：投影只有任务原文、一条装下整段 stdout 的助手消息和结束状态，时间戳
-  仍然是真实的。同一项任务不会被跑两遍；
-- `sessions`/`sessionData` 缺失，或者 `sessionData.create`/`prepare`/`flush`/开场追加被拒：
-  记一条 `warn`，结果照常返回，`childSessionId` 为空；
-- 运行中某次追加被拒：记一条 `warn`，后续内容不再投影，但仍会补上结构性收尾
-  （`step/end`、`turn/end`），不至于在日志里留下没收的括号；
-- 要了 JSON 模式、封装却还是打了纯文本：整段 stdout 当唯一一条助手消息，投影仍会记录任务
-  原文和结束状态；
-- 收到找不到对应调用的工具结果、或单行超过 2 MiB：跳过并 `warn`。
+续跑时传工具返回的 `session`。插件在同一个 DSH 子会话里追加新的 `turn/start` 和 `user/message`，不会再写 descriptor 或 catalog 行；同时把内存里保存的 OMP 会话 id 用 `--resume` 交给包装脚本，让 OMP 记住上一轮。**续跑不能换 cwd**：显式传入不同目录（按 `realpath` 比较）会在建子会话、起进程之前被拒绝；省略 `cwd` 继续用原目录。OMP 遇到不同 `--cwd` 会静默沿用旧目录，所以要换目录请新建委派。
 
-## 行为细节
+插件还会校验 OMP 的 `session` 事件里的 id 和 cwd（按 `realpath` 比较）是否与预期一致；缺失或不匹配会让本次运行失败并写清期望值和实际值。每次运行（新委派和续跑）前，插件都会在 `sessionDir/.locks/<ompSessionId>.lock` 用原子方式（`wx`，权限 `600`，`.locks` 目录 `700`）加锁。锁里的 PID 仍存在时，在建子会话和起进程之前直接拒绝；PID 已不存在（`ESRCH`）或锁内容不可读/非法时，同样拒绝并保留锁文件。插件不会自动删除陈旧锁，因为并发回收可能让一个进程删掉另一个进程刚建的新锁，导致同一个 OMP 会话被双写。请先确认没有 OMP 正在使用该会话，再手工删除报错里指出的锁文件并重试。锁只在进程组退出后的 `finally` 里释放。续跑前还要求 `sessionDir` 下恰好有一个 `*_<ompSessionId>.jsonl`，零个或多个都拒绝并列出文件名。
 
-- **默认只有一个 `pi` 工具**：挂载时注册（配置 `recoverLegacy: true` 时会额外注册维护工具
-  `pi_recover_legacy`，见下文）。工具描述告诉模型它在把任务派给本机 Pi，期间会产生一个
-  可查看的子会话。参数是 `prompt`（必填）、`cwd`（可选，默认用调用方会话的工作目录）、
-  `label`（可选，默认取 `prompt` 第一行，最多 60 字）、`session`（可选，之前某次调用返回的
-  子会话 id，用来接着干）。
-- **工具返回值**是 `{ output, childSessionId, session, logPath, stopReason }`（失败时多一个
-  `diagnostic`）。模型看到的文字是：最终回答、可选的诊断、`subagent session: <id>` 一行、
-  `to continue this delegation, pass session: <id>` 提示、`full output: <日志路径>` 一行。
-- **结果怎么映射**：退出码 `0` → `completed`。别的退出码 → `error`，`diagnostic` 是
-  `pi-dev exit code N` 加 stderr 尾部，整体不超过 4096 字节。`exec.signal` 取消 → 先
-  SIGTERM，宽限期后 SIGKILL，结果 `aborted`，已经收到的输出照留。起进程失败也是 `error`
-  结果，不会抛出去。
-- **最终回答**取 Pi 最后一条非空助手消息的文本；一条结构化记录都解析不出来时，用整段
-  stdout（去掉尾部空白）。
-- **每次新派活互不干扰**：每个新 run 有自己的临时目录、自己的子会话 id、自己的进程状态，
-  并发跑也不会串；续跑按设计共享它自己的会话，同一个会话的两次 run 不会重叠。
-- **临时目录一定会删**，失败也删。里面是任务说明，可能含业务内容；`logDir` 里的日志不删，
-  因为它是返回给模型的指针。
+以下情况也会直接拒绝：session 不存在、属于别的父会话、正在运行，或者插件已经卸载。**续跑只在当前 DSH 宿主进程内有效；重启 DSH 后不能续跑，但已经写入磁盘的子会话历史仍然能看。** 每次调用，包括续跑，都会重新检查父会话权限。
 
-## 日志与清理
+限制：
 
-`logMode`（默认 `summary`）决定一次派活往
-`<logDir>/<YYYYMMDD-HHmmss>-<id 前 8 位>.log` 写什么：
+- 当前 UI 没有单独停止某个子会话的按钮。取消父会话里的工具调用会中止这次运行，并把子会话的 turn 标成 `aborted`；子会话本身是只读历史。
+- 子会话会一直保留到插件卸载，这是为了之后还能追加下一轮。
+- 取消后的子会话，要等旧进程组完全退出后才允许续跑。
 
-- `summary`——插件自己写：任务首行（最多 100 字）、最终回答全文、每个工具一行
-  `tool <name> <durationMs>ms <ok|error>`，最后一行是汇总 usage、`stopReason` 和子会话 id。
-  一般几 KB。
-- `full`——让封装 tee Pi 的完整输出（`--log`），JSON 模式下就是原始事件流，长任务可能几十 MB。
+## 日志和清理
 
-工具返回的 `logPath` 始终指向真正写出来的文件（summary 写失败时为空）。旧日志不会自动删：
+- `logMode: "summary"`（默认）：插件自己写精简日志，包含任务首行、最终回答、每个工具一行、用量、停止原因和子会话 id，文件权限 `600`。
+- `logMode: "full"`：把 `--log` 交给包装脚本。包装脚本把 stdout 和 stderr 分别 tee 到同一个 `600` 文件，stdout 仍保持纯净，方便 JSON 模式解析。完整日志包含原始事件流，可能很大。
+- 日志里会有任务文本、命令、命令输出和 cwd，按敏感数据对待。
+- OMP 会话目录（`sessionDir`）权限保持 `700`。会话文件本身由 OMP 写，不保证是 `600`，靠目录权限保护；不要用全局 umask 改文件权限。
+
+`scripts/cleanup.mjs` 处理 `$HOME/.dsh` 下的默认目录：
 
 ```bash
-node scripts/cleanup.mjs [--days 14] [--dry-run] [--sessions]
+# 列出将要清理的 omp-logs 旧日志（不删除）
+node scripts/cleanup.mjs --days 14 --dry-run
+
+# 删除超过 14 天的 omp-logs
+node scripts/cleanup.mjs --days 14
+
+# 另外列出 omp-sessions 下旧的 <时间戳>_<uuid>.jsonl（只列不删）
+node scripts/cleanup.mjs --days 14 --sessions
 ```
 
-默认删除 `$HOME/.dsh/pi-logs` 下超过 N 天的文件，打印删除数量和释放空间；`--dry-run` 只列不删。
-`--sessions` 额外**列出**（绝不删除）`$HOME/.dsh/sessions` 下超过 N 天、且含
-`session.v4.jsonl.zstd` 的会话目录，并提示：删会话属于带外操作，最好先停 DSH，sqlite 索引
-可能留下陈旧记录。候选里父会话和子会话都有（origin 在压缩日志里，脚本不做区分）。
+`--sessions` 故意只列不删，且只匹配顶层 `*.jsonl` 会话文件，忽略 `.locks` 子目录；`cleanup.mjs` 也不会删除锁文件。如果中断的运行留下陈旧的 `.locks/<ompSessionId>.lock`，先确认没有 OMP 进程正在使用该会话，再只手工删除那个锁文件后重试。真要手动删会话文件，先停掉 DSH 和所有使用该目录的 OMP 进程。
 
-## 旧派活回填（维护工具）
+## 失败、降级、取消和清理
 
-投影功能上线前，一次派活在父会话里只有一条 `mode: "external"` 的 `subagent/catalog` 记录，
-背后没有子会话，DSH 的子智能体面板点不开。可选的 `pi_recover_legacy` 维护工具会为每条旧派活
-补一个**新的、可点开的只读子会话**：
+- 参数错误、cwd 不合法、父会话权限不足、子会话归属不对、并发续跑、跨进程锁冲突、续跑缺失或重复的会话文件，都会在创建子会话和启动进程之前失败。
+- OMP 非零退出时返回 `stopReason: "error"`，诊断里带退出状态和 stderr 尾部；启动失败也返回 `error`，不会抛未捕获异常。OMP 退出码为 0 但最后消息自报 error 时仍返回 `error`；自报 `aborted`（包括 `--max-time` 触发）即使没有 `agent_end` 也返回 `aborted`。重试后最终成功按 completed 算。`maxTime` 不设默认值，可按需限制重试和长任务耗时。
+- POSIX 上取消时，先给整个进程组发 `SIGTERM`，等 `graceMs` 后还有活进程就发 `SIGKILL`。插件会等直接子进程关闭且进程组里没有活进程，才把 session 的 running 状态放开，避免旧的 sleep 还在跑，下一次续跑已经开始。Windows 退化为 `child.kill`。
+- 取消只能保证插件启动的进程组：包装脚本、OMP，以及没有脱离进程组的后代。主动 `setsid` 或 daemon 化的后代不在保证范围内。正常结束时，插件不会杀掉 OMP 留下的无关后台进程。
+- 插件每次运行创建一个 `700` 的 scratch，并把子进程的 `TMPDIR` 指过去。包装脚本的临时 agent 目录和临时 `agent.db` 都建在这个 `TMPDIR` 下。只有进程组退出后，插件才删除整个 scratch；即使包装脚本被 SIGKILL，来不及执行自己的 EXIT trap，残留的临时凭据和 OMP 临时文件也会被删掉。
+- `sessions`/`sessionData` 缺失，或 `prepare`/`enter`/`announce`/`flush`/append 失败，只记警告；任务结果照常返回，只是没有子会话。
 
-- **候选**：所有 `mode: "external"` 的目录行，加上 `ids` 里点名的 childId（例如投影只剩用户
-  消息的那条 one-shot 会话）。
-- **内容**：按 childId 前 8 位在 `logDir` 里找旧日志。纯文本日志整段使用；JSON 事件流取最后
-  一条非空助手文本，并附上工具摘要。找不到日志也照样建会话，内容写“原日志缺失”的说明。
-  内容上限 1 MB，超了保留尾部并注明截断。
-- **幂等**：已经有回填目录行（`（回填 <旧 id 前 8 位>）…`）的旧行直接跳过，所以可以重复运行；
-  `dryRun: true` 只报告不落盘。
+## 安全和隐私
 
-该工具只在 `recoverLegacy: true` 时注册，正常安装里看不到。要在某台机器上跑一次，把开关加进
-profile patch（`~/.dsh/profiles/web/cordis.patch.yml`），重载 DSH，调用工具，再把开关删掉重载：
+完整说明见 [SECURITY.md](SECURITY.md)。要点：
 
-```yaml
-- insert: [{ id: subagent-pi, name: dsh-pi-subagent, config: { recoverLegacy: true } }]
-```
+- 插件本身不发网络请求，也没有遥测。OMP 子进程按用户的 OMP 配置访问模型供应商，以及它所用工具访问的网络服务。
+- 隔离模式只复制 `config.yml`/`models.yml`，选中的 API key 由 OMP 写进 `700` scratch 内的临时 `agent.db`，随后整个 scratch 在进程组退出后被删除；凭据不出现在 stdout、stderr、日志或记录里，OAuth 和 refresh token 不导入。`--share-agent` 会使用真实 agent 目录并可能更新其状态，主动放弃这条隔离边界。
+- 项目 `.omp` 配置、规则、扩展、prompts 和 skills 不加载（`--untrusted-project`）；`AGENTS.md`/`CLAUDE.md` 默认不读取、不注入，只有对可信仓库显式设置 `projectInstructions: true` 才注入。包装脚本还会清理可能覆盖目录的 profile/session 环境变量，并用 overlay 关闭自动更新和 autolearn。
+- 只有 `danger-full-access` 父会话能启动 OMP。这是权限闸门，不是沙箱：OMP 仍然拥有宿主用户的全部文件权限。
+- 日志、记录和会话文件可能含敏感任务内容，要妥善保管。
 
-旧目录行删不掉，会原样留在新行旁边。
-
-## 开发与自测
+## 开发和测试
 
 ```bash
-git clone <repo> && cd dsh-pi-subagent
+git clone <repo> && cd dsh-omp-subagent
 node --check lib/index.js
-bash -n bin/pi-dev
-node --test test/            # 65 个单元测试，全绿，不联网、不花模型调用
-node test/real-pi.mjs        # 手动跑：一次真 pi-dev，会花一次模型调用
+bash -n bin/omp-dev
+node --check scripts/cleanup.mjs
+node --test test/
+git diff --check
+
+# 确认离线单测不依赖真实 OMP
+OMP_BIN=/nonexistent node --test test/
+
+# 手动真实检查（会调用模型；在 NODE_TEST_CONTEXT 下自动跳过）
+node test/real-omp.mjs
+node test/real-plugin.mjs
 ```
 
-- `test/tool.test.js` 用假 `ctx`（`tools.register`、`sessions`、`sessionData`、
-  `logger`）挂插件，跑真的子进程：`test/fake-pi-dev.mjs` 被复制到临时根目录当 `command`，
-  从任务说明里读 `FIXTURE`/`RECORD` 指令，于是每个用例都能控制子进程的 stdout、stderr、
-  退出码和时长，同时逐字断言插件拼的 argv、写的 brief、追加的子会话事件。覆盖：工具注册与
-  schema、argv 拼装、参数与 `cwd` 校验、`--help` 探测（JSON 流 / 文本模式）、流式投影的事件
-  顺序与 payload（描述符 v3、目录 v0 严格字段、step 括号、reasoning/text/tool-call 块、
-  `tool/call` 与 `tool/result` 的配对与参数一致性、usage 映射、`stream: []`）、多轮 step 编号、
-  纯文本与空 stdout 降级、error / abort 结束状态（含取消时为未结算调用补结果）、SIGKILL 升级、
-  服务缺失与追加被拒降级、超长行、并发隔离、配置校验、HOME 派生的默认值、临时目录清理；
-  第 3 期新增：精简/完整日志、会话复用（turn 编号、不重复 descriptor/catalog、Pi 会话参数）、
-  未知和并发 `session`、卸载时释放句柄。
-- `test/cleanup.test.js` 用临时 `$HOME` 跑 `scripts/cleanup.mjs`：`--dry-run` 不删、`--days`
-  筛选、删除时保留新文件、`--sessions` 只列不删。
-- `test/recover.test.js` 用 `recoverLegacy: true` 挂插件，假父会话的 `snapshotEvents()` 返回旧
-  目录行，检查：默认不注册；每条候选都建只读子会话且 v4 事件顺序、父目录 payload 严格匹配；
-  纯文本日志与 JSONL 日志（最后一条助手文本 + 工具附录）；日志缺失说明；重复运行跳过；
-  `dryRun` 不写任何东西；单条失败不影响其余。
-- `test/pi-dev.test.js` 用假 `PI_BIN` 跑自带封装，检查 Pi 的 argv：`--session-id`/`--session-dir`
-  取代 `--no-session`、默认会话目录、以及不带 id 时原来的 `--no-session` 行为。
-- `test/real-pi.mjs` 是手动端到端：用真 `pi-dev` 跑一条「只回一行字」的短任务，
-  传 `--tools read`，说明里明确不许改文件。它没有 DSH 容器，所以顺带验证「投影不可用 →
-  只 warn、继续返回」这条降级路径。`NODE_TEST_CONTEXT` 已设置时它直接跳过，
-  所以 `node --test` 不会白花一次模型调用。
-- `test/index.js` 只是入口。有些 Node 版本把 `node --test` 后面的位置参数当模块路径，
-  不写成它就跑不到测试。等价写法是 `node --test test/*.test.js`。
-- `.github/workflows/test.yml` 在 Node 22 和 24 上跑语法检查和单元测试。
+- `test/tool.test.js` 在假 DSH ctx 上挂载插件，用 `test/fake-omp-dev.mjs` 起真实子进程，覆盖注册契约、权限闸门、投影、降级、取消、进程组清理、scratch 清理、日志、续跑、父会话归属、OMP session 事件 id/cwd 校验、活/陈旧 PID 均 fail closed 的跨进程锁、重复会话文件拒绝、3 MiB 大行与 32 MiB 行上限、工具时长，以及按 `message_end`/`turn_end` 判断的错误/取消/重试状态。
+- `test/omp-dev.test.js` 用假 OMP 检查包装脚本的参数顺序、会话目录、隔离、API key 过滤、`--share-agent`、`--untrusted-project`、默认关闭与显式 opt-in 的 `AGENTS.md`/`CLAUDE.md` 注入、overlay、环境变量清理、`--max-time`、日志、记录和参数校验。
+- `test/cleanup.test.js` 检查 `omp-logs` 删除和 `omp-sessions` 只列不删，并确认忽略 `.locks` 目录。
+- `test/real-omp.mjs` 手动跑三轮：写文件并执行命令；`--resume` 回答首轮记住的随机串；启动 `sleep` 后取消并再次 `--resume`。
+- `test/real-plugin.mjs` 手动挂真实插件：观察到 bash 工具调用后中止父调用，确认 `stopReason: "aborted"`，扫描进程表确认随机串和会话 id 没残留，再用同一个子会话续跑并回答随机串。
+- `test/index.js` 让 `node --test test/` 在各 Node 版本都能跑，只导入离线测试。
+- `.github/workflows/test.yml` 在 Node 22 和 24 上跑语法检查和单测。
+
+## 反馈问题
+
+到 <https://github.com/A1311981684/dsh-omp-subagent/issues> 提 issue。写清 DSH 版本、Node 版本、`omp --version`、复现步骤和相关日志（先脱敏）。不要贴 API key、token、私有代码或任何凭据。
 
 ## 许可
 
-[MIT](LICENSE) © 2026 Asta Zhao
+[MIT](LICENSE) © 2026 Asta Zhao。
+
+本项目从 `dsh-pi-subagent` v0.3.0 派生（MIT，同作者）。

@@ -1,26 +1,28 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" role="img" aria-label="dsh-pi-subagent">
-  <title>dsh-pi-subagent</title>
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64" role="img" aria-label="dsh-omp-subagent">
+  <title>dsh-omp-subagent</title>
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#131C2B"/>
-      <stop offset="1" stop-color="#0A111C"/>
+      <stop offset="0" stop-color="#1A1512"/>
+      <stop offset="1" stop-color="#0B1014"/>
     </linearGradient>
-    <linearGradient id="leaf" gradientUnits="userSpaceOnUse" x1="38" y1="30" x2="56" y2="48">
-      <stop offset="0" stop-color="#3EE8F5"/>
-      <stop offset="1" stop-color="#0B8FE8"/>
+    <linearGradient id="ring" gradientUnits="userSpaceOnUse" x1="14" y1="16" x2="44" y2="48">
+      <stop offset="0" stop-color="#FFB25E"/>
+      <stop offset="1" stop-color="#F26B1D"/>
+    </linearGradient>
+    <linearGradient id="prompt" gradientUnits="userSpaceOnUse" x1="30" y1="34" x2="52" y2="48">
+      <stop offset="0" stop-color="#62F3E4"/>
+      <stop offset="1" stop-color="#10B6A6"/>
     </linearGradient>
   </defs>
 
   <rect width="64" height="64" rx="15" fill="url(#bg)"/>
-  <rect x="0.75" y="0.75" width="62.5" height="62.5" rx="14.25" fill="none" stroke="#26344A" stroke-width="1.5"/>
+  <rect x="0.75" y="0.75" width="62.5" height="62.5" rx="14.25" fill="none" stroke="#3A2B23" stroke-width="1.5"/>
 
-  <!-- π: one parent, one delegated child -->
-  <path d="M17 23.5 H47" stroke="#F8FAFC" stroke-width="6" stroke-linecap="round"/>
-  <path d="M24 23.5 V45.5" stroke="#DCE5F0" stroke-width="6" stroke-linecap="round"/>
-  <path d="M40 23.5 V32" stroke="#DCE5F0" stroke-width="6" stroke-linecap="round"/>
+  <!-- OMP: orange ring for the "O" -->
+  <circle cx="27" cy="31" r="14" fill="none" stroke="url(#ring)" stroke-width="7"/>
 
-  <!-- branch to the child node -->
-  <path d="M40 32 C40 39.5 44.5 41 48.5 41" stroke="url(#leaf)" stroke-width="3.6" fill="none" stroke-linecap="round"/>
-  <circle cx="50.5" cy="41" r="6" fill="url(#leaf)"/>
-  <circle cx="50.5" cy="41" r="2.2" fill="#0A111C"/>
+  <!-- teal terminal prompt crossing into the ring -->
+  <path d="M29 30 L36 36 L29 42" fill="none" stroke="url(#prompt)" stroke-width="4.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M39 44 H51" stroke="url(#prompt)" stroke-width="4.2" stroke-linecap="round"/>
+  <circle cx="52" cy="20" r="3.2" fill="#FFB25E"/>
 </svg>

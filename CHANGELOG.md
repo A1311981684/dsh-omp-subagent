@@ -1,86 +1,78 @@
 # Changelog
 
-All notable changes to this project are documented here. The format follows a
-simple version-per-release list; this project is pre-1.0 and versioned by
-capability, not by compatibility guarantees.
+All notable changes to this project are documented here. This project is pre-1.0 and
+versioned by capability rather than compatibility guarantees.
 
-## 0.3.0
+## 0.1.0 — 2026-12-29
 
-- Support DSH 0.4.0-rc.1 and later 0.4.x releases. Child sessions are now created
-  through the `sessionData` service: `sessionData.create` →
-  `sessions.prepare(data, { mode: 'create' })` → `data.flush()` → `enter` →
-  `announce`.
-- Remove the direct `sessionPersistence` dependency and write-handle ownership.
-  Failed or cancelled openings and plugin unload now detach and close the
-  caller-owned writable data; a retained session stays open across turns and is
-  closed when the plugin unloads.
-- Update the test fakes to the DSH 0.4 session lifecycle and add coverage for
-  failure cleanup, cancellation before retention, unload, and backfill cleanup
-  (65 tests).
-- DSH 0.2.x and 0.3.x are no longer supported.
+First public release of `dsh-omp-subagent`, derived from `dsh-pi-subagent` v0.3.0 (MIT,
+same author).
 
-## 0.2.5
+### Added
 
-- Add `labelPrefix` (default `'pi · '`): every newly projected child session's
-  label is prefixed so Pi rows stand out from Codex/Claude Code rows in DSH's
-  subagent panel. Set it to `''` to disable the prefix. Existing catalog rows
-  and rows written by `pi_recover_legacy` keep their old labels.
+- OMP (oh-my-pi CLI) as an out-of-process DSH subagent through the `omp` tool, with one
+  isolated `omp-dev` wrapper process per delegation.
+- Live DSH 0.4 child-session projection: `sessionData.create` → `sessions.prepare` →
+  `data.flush` → `enter`/`announce`, descriptor v3 (`provider: 'omp'`), catalog v0, step
+  brackets, reasoning/text/tool-call blocks, tool calls and results, usage mapping
+  (including `reasoningTokens` and `reasoning`), and real end states.
+- Outcome handling from OMP's `message_end` and `turn_end` messages: a process that exits `0`
+  after a final error still returns `error`, an `aborted` message without `agent_end` returns
+  `aborted`, and a successful retry after an error attempt completes. Error text is preserved
+  in the child session and in the diagnostic rather than being treated as a normal answer.
+- Continuable child sessions: new delegations use `omp-dev --session-id`; continuations use
+  `omp-dev --resume` with the same stored OMP session id. Continuations must keep the same
+  working directory; the plugin verifies the actual OMP `session` event id and cwd.
+  Parent-session ownership, concurrent-run rejection, fail-closed cross-process locks (live or
+  stale PID locks are refused; stale locks are never auto-removed to avoid reclaim races that
+  could allow two writers, and must be removed manually after confirming no OMP run is active),
+  duplicate session-file refusal, and unload cleanup are enforced.
+- Parent host-access gate: only `danger-full-access` parent sessions may start OMP. Missing,
+  throwing, or invalid `sandboxPolicy` results fail closed, every call (including resume) is
+  rechecked, and there is no bypass setting.
+- Bundled `bin/omp-dev` wrapper with isolated `700` agent directories, `config.yml`/`models.yml`
+  copying, API-key-only credential import (OAuth and refresh entries are not imported; the
+  selected API keys are stored only in OMP's temporary `agent.db` inside the scratch tree and
+  removed after the run), fixed rules, session storage, approval modes, and a `600` delegation
+  record.
+- `--untrusted-project` for OMP: project `.omp` configuration, rules, extensions, prompts, and
+  skills are not loaded. Project `AGENTS.md`/`CLAUDE.md` are not read or injected by default;
+  explicit `projectInstructions: true` (wrapper `--project-instructions`) opts in to reading
+  only the current directory's files and injecting them after the fixed rules and before the
+  task, for trusted repositories only.
+- Temporary `overlay.yml` disables OMP auto-update and autolearn. The wrapper clears
+  `OMP_PROFILE`, `PI_CODING_AGENT_SESSION_DIR`, and `PI_CONFIG_DIR` while keeping provider
+  API-key environment variables.
+- Process-group cancellation: detached POSIX group, `SIGTERM` → `SIGKILL` after `graceMs`,
+  and waiting for the whole group before unlocking a child session. The plugin passes its
+  per-run scratch directory as `TMPDIR` and removes the whole scratch after the group exits,
+  even if the wrapper had to be SIGKILLed.
+- Compact `summary` logs (default) and full wrapper logs, both with mode `600`; log directory
+  and session directory kept at mode `700`.
+- `maxTime` (optional) and `maxLineBytes` (default 32 MiB) to bound long retries and large
+  OMP event lines; tool execution durations fall back to the elapsed time between
+  `tool_execution_start` and `tool_execution_end` when OMP omits `durationMs`.
+- `scripts/cleanup.mjs` for old `omp-logs` and list-only reporting of old `omp-sessions`
+  files; `.locks` is ignored.
+- English and Chinese documentation, locale metadata, `SECURITY.md`, an OMP-themed SVG and PNG
+  icon, sanitized demo screenshots, and CI syntax/unit-test coverage on Node 22 and 24.
+- 95 offline tests with fake OMP/DSH services, plus opt-in `test/real-omp.mjs` (wrapper
+  create/resume/cancel/resume) and `test/real-plugin.mjs` (plugin-level cancel/resume).
 
-## 0.2.4
+### Security limits
 
-- Add the project icon (`icon.svg`), displayed in the plugin manager and on the
-  plugin-market listing.
+- OMP has no OS sandbox and inherits the host user's permissions; `cwd` is not a write
+  boundary. The default `workspace-write` parent session is refused.
+- `approvalMode: "yolo"` is the default and does not add an OS sandbox.
+- `--share-agent` / `isolate: false` uses the real agent directory and is not isolated; it may
+  update real OMP state and load global prompts.
+- Cancellation covers only the process group started by the plugin; descendants that call
+  `setsid` or daemonize themselves are outside that guarantee.
+- The plugin itself has no network access or telemetry; the OMP child process uses the user's
+  OMP configuration and network access.
 
-## 0.2.3
+### Origin
 
-- First npm publication. `dsh plugin --profile web add dsh-pi-subagent` is now
-  the primary install path; Git and local-checkout installs remain supported.
-
-## 0.2.2
-
-- Add an opt-in `pi_recover_legacy` maintenance tool (`recoverLegacy: true`).
-  It scans the parent session for legacy `external` delegations, recovers each
-  final answer from the stored run log, creates a real read-only child session,
-  and appends a `（回填 …）` catalog row. `ids` repairs specifically listed
-  incomplete sessions; the tool is idempotent and supports `dryRun`.
-
-## 0.2.1
-
-- Renamed the package and repository to `dsh-pi-subagent` (the previous
-  `dsh-subagent-pi` name on npm belongs to an unrelated project). Behavior is
-  unchanged; install the Git or local path instead of an npm name until a
-  release under the new name exists.
-
-## 0.2.0
-
-Session-backed delegations.
-
-- Every delegation now creates a real DSH child session: a one-shot catalog row
-  in the parent, a `subagent/descriptor` v3, and a read-only transcript the
-  official Subagent UI can open.
-- Pi's `--mode json` event stream is projected live while the run is active:
-  reasoning, visible text, tool calls with their arguments, tool results with
-  error state, per-step token usage, and a real `turn/end`. Timestamps are the
-  real run times, so the UI reports a true duration.
-- One Pi turn maps to one DSH step, so multi-call runs read as a single turn
-  with several steps.
-- Delegation can be continued: pass the returned `session` id to reuse the same
-  DSH child session and the same stored Pi conversation. Reuse appends a new
-  turn; it does not add another descriptor or catalog row. Continuation works
-  within one DSH host process.
-- `logMode: "summary"` (default) writes a few-KB log per run instead of teeing
-  the whole JSON stream; `logMode: "full"` keeps the previous behavior.
-- `scripts/cleanup.mjs` prunes old logs by age (with `--dry-run` and a
-  report-only `--sessions` mode for stored sessions).
-- `bin/pi-dev` gained `--mode`, `--session-id`, and `--session-dir`.
-- Read-only limitations are documented: one-shot children have no in-UI Stop,
-  and cold sessions cannot be continued after a host restart.
-
-## 0.1.0
-
-Initial release.
-
-- Pi exposed as an out-of-process DSH subagent backend through `pi-dev`.
-- Bundled portable `bin/pi-dev` wrapper with a throwaway Pi state directory,
-  credential handoff, fixed rules, a pinned model, and a delegation record.
-- Bundle manifest, locale metadata, unit tests, and CI.
+- Derived from `dsh-pi-subagent` v0.3.0 (MIT, same author). Pi-specific features (such as
+  `--approve`, legacy backfill, and Pi's model/credential handling) were removed and replaced
+  with OMP's semantics.

@@ -1,16 +1,16 @@
 #!/usr/bin/env node
 /**
- * Remove old Pi delegation logs, and (optionally) list old session candidates.
+ * Remove old OMP delegation logs, and optionally list old OMP session files.
  *
- * The plugin writes one log per delegation into `$HOME/.dsh/pi-logs`; nothing
- * removes them, so the directory only grows. This script deletes the files whose
+ * The plugin writes one log per delegation into `$HOME/.dsh/omp-logs`; nothing
+ * removes them, so the directory only grows. This script deletes files whose
  * mtime is older than `--days` (default 14), and prints how many and how much
  * space was freed. `--dry-run` only lists.
  *
- * `--sessions` additionally lists session directories under
- * `$HOME/.dsh/sessions` older than the same cutoff. Deleting DSH sessions is an
- * out-of-band operation, so it never happens here: the script only prints the
- * candidates and the caveats (stop DSH first; the sqlite index keeps stale rows).
+ * `--sessions` additionally lists old OMP session files directly under
+ * `$HOME/.dsh/omp-sessions`. OMP names them `<timestamp>_<uuid>.jsonl`. This
+ * script never deletes sessions: stop DSH and any OMP process using the
+ * directory before removing them out of band.
  *
  * Zero runtime dependencies: `node:` built-ins only.
  *
@@ -23,17 +23,14 @@ import { join } from 'node:path';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** Session logs live in this layout below the sessions root. */
-const SESSION_LOG = 'session.v4.jsonl.zstd';
-
-/** How deep the session listing walks (workspace dir → session dir → file). */
-const SESSION_WALK_DEPTH = 4;
+/** OMP session files are `<timestamp>_<uuid>.jsonl` directly in sessionDir. */
+const OMP_SESSION_FILE = /^.+_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jsonl$/i;
 
 const USAGE = `Usage: node scripts/cleanup.mjs [options]
 
   --days <n>   Only consider files older than n days (default 14)
   --dry-run    List what would be deleted; change nothing
-  --sessions   Also list old session candidates (never deleted)
+  --sessions   Also list old OMP session candidates (never deleted)
   -h, --help   Show this text`;
 
 /** Print the usage text and exit 0. */
@@ -41,7 +38,7 @@ function help() {
   console.log(USAGE);
 }
 
-/** Print a failure and exit 1. */
+/** Print a failure and set exit code 1. */
 function fail(message) {
   console.error(`cleanup: ${message}`);
   process.exitCode = 1;
@@ -102,14 +99,11 @@ async function statOrUndefined(path) {
   }
 }
 
-/**
- * Delete (or list) the old regular files directly inside `dir`.
- * @returns `{ count, bytes }` for the files considered.
- */
+/** Delete (or list) old regular files directly inside the log directory. */
 async function cleanLogs(dir, options) {
   const info = await statOrUndefined(dir);
   if (info === undefined || !info.isDirectory()) {
-    console.log(`pi-logs: ${dir} not found; nothing to do`);
+    console.log(`omp-logs: ${dir} not found; nothing to do`);
     return;
   }
   let entries;
@@ -131,12 +125,12 @@ async function cleanLogs(dir, options) {
   }
   const bytes = old.reduce((sum, file) => sum + file.size, 0);
   if (old.length === 0) {
-    console.log(`pi-logs: nothing older than ${options.days} day(s) in ${dir}`);
+    console.log(`omp-logs: nothing older than ${options.days} day(s) in ${dir}`);
     return;
   }
   for (const file of old) console.log(`  ${file.path}  ${sizeText(file.size)}`);
   if (options.dryRun) {
-    console.log(`pi-logs: would delete ${old.length} file(s) (${sizeText(bytes)}) [dry run]`);
+    console.log(`omp-logs: would delete ${old.length} file(s) (${sizeText(bytes)}) [dry run]`);
     return;
   }
   let removed = 0;
@@ -150,55 +144,43 @@ async function cleanLogs(dir, options) {
       fail(`could not delete ${file.path}: ${error.message}`);
     }
   }
-  console.log(`pi-logs: deleted ${removed} file(s) (${sizeText(freed)} freed)`);
-}
-
-/** Collect directories that hold a session log and look like a session. */
-async function walkSessions(dir, depth, found) {
-  if (depth > SESSION_WALK_DEPTH) return;
-  let entries;
-  try {
-    entries = await readdir(dir, { withFileTypes: true });
-  } catch {
-    return;
-  }
-  const logInfo = entries.some((entry) => entry.name === SESSION_LOG && entry.isFile());
-  if (logInfo) {
-    const info = await statOrUndefined(join(dir, SESSION_LOG));
-    if (info !== undefined && info.isFile()) found.push({ path: dir, size: info.size, mtimeMs: info.mtimeMs });
-    return;
-  }
-  for (const entry of entries) {
-    if (entry.isDirectory()) await walkSessions(join(dir, entry.name), depth + 1, found);
-  }
+  console.log(`omp-logs: deleted ${removed} file(s) (${sizeText(freed)} freed)`);
 }
 
 /**
- * List old session directories. This is deliberately list-only: removing them
- * behind DSH's back needs the process stopped and can leave stale sqlite rows.
+ * List old OMP session files. This is deliberately list-only: OMP owns those
+ * files and other processes may still have them open.
  */
 async function listSessions(dir, options) {
   const info = await statOrUndefined(dir);
   if (info === undefined || !info.isDirectory()) {
-    console.log(`sessions: ${dir} not found; nothing to list`);
+    console.log(`omp-sessions: ${dir} not found; nothing to list`);
     return;
   }
-  const found = [];
+  let entries;
   try {
-    await walkSessions(dir, 1, found);
+    entries = await readdir(dir, { withFileTypes: true });
   } catch (error) {
-    fail(`could not walk ${dir}: ${error.message}`);
+    fail(`could not read ${dir}: ${error.message}`);
     return;
   }
   const cutoff = Date.now() - options.days * DAY_MS;
-  const old = found.filter((session) => session.mtimeMs < cutoff);
+  const old = [];
+  for (const entry of entries) {
+    if (!entry.isFile() || !OMP_SESSION_FILE.test(entry.name)) continue;
+    const path = join(dir, entry.name);
+    const fileInfo = await statOrUndefined(path);
+    if (fileInfo === undefined || !fileInfo.isFile()) continue;
+    if (fileInfo.mtimeMs >= cutoff) continue;
+    old.push({ path, size: fileInfo.size });
+  }
   if (old.length === 0) {
-    console.log(`sessions: nothing older than ${options.days} day(s) in ${dir}`);
+    console.log(`omp-sessions: nothing older than ${options.days} day(s) in ${dir}`);
     return;
   }
-  console.log(`sessions: ${old.length} candidate(s) older than ${options.days} day(s) (not deleted)`);
+  console.log(`omp-sessions: ${old.length} candidate(s) older than ${options.days} day(s) (not deleted)`);
   for (const session of old) console.log(`  ${session.path}  ${sizeText(session.size)}`);
-  console.log('note: deleting sessions is an out-of-band operation; stop DSH first, and the sqlite index may keep stale rows.');
+  console.log('note: deleting OMP session files is an out-of-band operation; stop DSH and any OMP process using the directory first.');
 }
 
 async function main() {
@@ -214,8 +196,8 @@ async function main() {
     return;
   }
   const home = homeDir();
-  await cleanLogs(join(home, '.dsh', 'pi-logs'), options);
-  if (options.sessions) await listSessions(join(home, '.dsh', 'sessions'), options);
+  await cleanLogs(join(home, '.dsh', 'omp-logs'), options);
+  if (options.sessions) await listSessions(join(home, '.dsh', 'omp-sessions'), options);
 }
 
 await main();

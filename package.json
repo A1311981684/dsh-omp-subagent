@@ -1,21 +1,21 @@
 {
-  "name": "dsh-pi-subagent",
-  "version": "0.3.0",
-  "description": "Pi (pi-dev) as a DSH subagent: one pi-dev child process per delegation, projected into an inspectable, durable DSH child session",
+  "name": "dsh-omp-subagent",
+  "version": "0.1.0",
+  "description": "OMP (oh-my-pi CLI) as a DSH subagent: one isolated omp-dev child process per delegation, projected into an inspectable, durable DSH child session; requires a danger-full-access parent",
   "author": "Asta Zhao",
   "license": "MIT",
   "type": "module",
   "main": "./lib/index.js",
   "bin": {
-    "pi-dev": "./bin/pi-dev"
+    "omp-dev": "./bin/omp-dev"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/A1311981684/dsh-pi-subagent.git"
+    "url": "git+https://github.com/A1311981684/dsh-omp-subagent.git"
   },
-  "homepage": "https://github.com/A1311981684/dsh-pi-subagent",
+  "homepage": "https://github.com/A1311981684/dsh-omp-subagent",
   "bugs": {
-    "url": "https://github.com/A1311981684/dsh-pi-subagent/issues"
+    "url": "https://github.com/A1311981684/dsh-omp-subagent/issues"
   },
   "exports": {
     ".": {
@@ -28,6 +28,7 @@
   "files": [
     "lib",
     "icon.svg",
+    "icon.png",
     "bin",
     "rules",
     "cordis.patch.yml",
@@ -35,6 +36,8 @@
     "LICENSE",
     "README.md",
     "README.zh.md",
+    "SECURITY.md",
+    "docs",
     "scripts",
     "CHANGELOG.md"
   ],
@@ -44,7 +47,8 @@
     "cordis",
     "plugin",
     "subagent",
-    "pi"
+    "omp",
+    "oh-my-pi"
   ],
   "engines": {
     "node": "^22.19.0 || >=24.0.0",
@@ -65,7 +69,8 @@
   },
   "scripts": {
     "test": "node --test test/",
-    "test:real": "node test/real-pi.mjs"
+    "test:real": "node test/real-omp.mjs",
+    "test:real:plugin": "node test/real-plugin.mjs"
   },
   "icon": "./icon.svg"
 }

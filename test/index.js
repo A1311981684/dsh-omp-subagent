@@ -6,10 +6,10 @@
  * which loads `test/index.js`). This file exists only so the documented
  * acceptance command works; it adds no tests of its own.
  *
- * `test/real-pi.mjs` is deliberately not imported: it runs the real `pi-dev`
- * and costs a model call, so it is opt-in via `node test/real-pi.mjs`.
+ * `test/real-omp.mjs` and `test/real-plugin.mjs` are deliberately not
+ * imported: they run the real `omp-dev` / OMP and cost model calls, so they are
+ * opt-in via `node test/real-omp.mjs` and `node test/real-plugin.mjs`.
  */
 import './tool.test.js';
 import './cleanup.test.js';
-import './pi-dev.test.js';
-import './recover.test.js';
+import './omp-dev.test.js';

@@ -1,0 +1,327 @@
+#!/usr/bin/env bash
+# omp-dev — run one development task through the local OMP coding agent.
+#
+# Usage:
+#   omp-dev --brief <file|-> [--cwd dir] [--model model] [--thinking level]
+#           [--tools list] [--mode text|json] [--log file]
+#           [--session-id id | --resume id] [--session-dir dir]
+#           [--approval-mode mode] [--project-instructions]
+#           [--share-agent] [--config path] [--max-time duration]
+#
+# The fixed rules (rules/OMP-DEV-RULES.md next to this script) are prepended to
+# the brief. By default each run gets a throwaway PI_CODING_AGENT_DIR containing
+# only config.yml, models.yml, and imported API-key credentials; OAuth entries,
+# APPEND_SYSTEM.md, sessions, and caches stay in the source agent directory.
+# OMP always runs with --untrusted-project. The wrapper does not read or inject
+# the current directory's AGENTS.md/CLAUDE.md unless --project-instructions is
+# passed. A temporary overlay config disables OMP auto-update and autolearn.
+set -euo pipefail
+
+# Resolve this script's real path before taking its directory: npm symlinks bin
+# entries into node_modules/.bin, so $0 may be a link without ../rules.
+self=$0
+hops=0
+while [ -h "$self" ] && [ "$hops" -lt 40 ]; do
+  hops=$((hops + 1))
+  target=$(readlink "$self" 2>/dev/null) || target=""
+  [ -n "$target" ] || break
+  case $target in
+    /*) self=$target ;;
+    *)  self=$(dirname "$self")/$target ;;
+  esac
+done
+SCRIPT_DIR=$(cd -P "$(dirname "$self")" 2>/dev/null && pwd) \
+  || SCRIPT_DIR=$(cd -P "$(dirname "$0")" 2>/dev/null && pwd) \
+  || SCRIPT_DIR=$(dirname "$0")
+
+OMP_BIN=${OMP_BIN:-omp}
+RULES=${OMP_DEV_RULES:-$SCRIPT_DIR/../rules/OMP-DEV-RULES.md}
+DEFAULT_TOOLS="read,bash,edit,write,grep,glob,todo,wait"
+DEFAULT_APPROVAL_MODE="yolo"
+# Capture the source agent directory before the run overrides PI_CODING_AGENT_DIR.
+SOURCE_AGENT_DIR=${OMP_DEV_AGENT_DIR:-${PI_CODING_AGENT_DIR:-${HOME:-}/.omp/agent}}
+# Profiles and session/config overrides must not escape the agent/session
+# directories selected above. Provider API-key variables (such as
+# DEEPSEEK_API_KEY) are kept.
+unset OMP_PROFILE PI_CODING_AGENT_SESSION_DIR PI_CONFIG_DIR
+
+die() { printf 'omp-dev: %s\n' "$*" >&2; exit 2; }
+
+usage() {
+  cat <<'EOF'
+Usage: omp-dev --brief <file|-> [options]
+
+  --brief <file|->   Brief file; - reads it from standard input (required)
+  --cwd <dir>        Working directory, defaults to the current directory
+  --model <model>    Override the model (default: OMP configuration)
+  --thinking <level> Thinking level passed to OMP
+  --tools <list>     Built-in tools to allow; default read,bash,edit,write,grep,glob,todo,wait
+  --mode <mode>      text (default) or json: json emits OMP's NDJSON event stream
+                     on stdout. Text mode passes no --mode at all.
+  --log <file>       Tee stdout and stderr separately to this 0600 log file
+  --session-id <id>  Create a stored OMP session with this id instead of --no-session
+  --resume <id>      Resume the stored OMP session with this id
+  --session-dir <dir>
+                     Session storage directory (default $HOME/.dsh/omp-sessions);
+                     requires --session-id or --resume and is kept at mode 700
+  --approval-mode <mode>
+                     always-ask|always-ask-cached|write|yolo (default yolo)
+  --project-instructions
+                     Read the current cwd's AGENTS.md and CLAUDE.md and inject them
+                     after the fixed rules; off by default, use only for trusted repos
+  --share-agent      Use the source agent directory directly instead of isolating it;
+                     enables OAuth and user settings but also global prompts and state writes
+  --config <path>    Extra OMP --config overlay file; repeatable, passed after the
+                     built-in overlay so the user's file can override it
+  --max-time <duration>
+                     Optional OMP --max-time (for example 5m); no default limit
+  -h, --help         Show this text
+
+The fixed rules are prepended to the brief automatically. The current cwd's
+AGENTS.md and CLAUDE.md are not read or injected unless --project-instructions is
+given. OMP always runs with --untrusted-project so project .omp configuration,
+rules, extensions, prompts, and skills are not loaded. The brief is written by
+whoever delegates the task.
+EOF
+}
+
+brief=""
+cwd="$PWD"
+model="${OMP_DEV_MODEL:-}"
+thinking=""
+tools="${OMP_DEV_TOOLS:-$DEFAULT_TOOLS}"
+mode="text"
+log=""
+session_id=""
+resume_id=""
+session_dir=""
+approval_mode="${OMP_DEV_APPROVAL_MODE:-$DEFAULT_APPROVAL_MODE}"
+project_instructions=0
+share_agent=0
+configs=()
+max_time=""
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --brief)        [ $# -ge 2 ] || die "--brief needs a file path or -"; brief=$2; shift 2 ;;
+    --cwd)          [ $# -ge 2 ] || die "--cwd needs a directory"; cwd=$2; shift 2 ;;
+    --model)        [ $# -ge 2 ] || die "--model needs a model name"; model=$2; shift 2 ;;
+    --thinking)     [ $# -ge 2 ] || die "--thinking needs a level"; thinking=$2; shift 2 ;;
+    --tools)        [ $# -ge 2 ] || die "--tools needs a list"; tools=$2; shift 2 ;;
+    --mode)         [ $# -ge 2 ] || die "--mode needs text or json"; mode=$2; shift 2 ;;
+    --log)          [ $# -ge 2 ] || die "--log needs a file path"; log=$2; shift 2 ;;
+    --session-id)   [ $# -ge 2 ] || die "--session-id needs an id"; session_id=$2; shift 2 ;;
+    --resume)       [ $# -ge 2 ] || die "--resume needs an id"; resume_id=$2; shift 2 ;;
+    --session-dir)  [ $# -ge 2 ] || die "--session-dir needs a directory"; session_dir=$2; shift 2 ;;
+    --approval-mode) [ $# -ge 2 ] || die "--approval-mode needs a mode"; approval_mode=$2; shift 2 ;;
+    --project-instructions) project_instructions=1; shift ;;
+    --share-agent)  share_agent=1; shift ;;
+    --config)       [ $# -ge 2 ] || die "--config needs a path"; configs+=("$2"); shift 2 ;;
+    --max-time)     [ $# -ge 2 ] || die "--max-time needs a duration"; max_time=$2; shift 2 ;;
+    -h|--help)      usage; exit 0 ;;
+    *)              die "unknown argument: $1 (see --help)" ;;
+  esac
+done
+
+case "$mode" in
+text|json) ;;
+*) die "--mode must be text or json, got: $mode" ;;
+esac
+
+case "$approval_mode" in
+always-ask|always-ask-cached|write|yolo) ;;
+*) die "--approval-mode must be always-ask, always-ask-cached, write, or yolo, got: $approval_mode" ;;
+esac
+
+if [ -n "$session_id" ] && [ -n "$resume_id" ]; then
+  die "--session-id and --resume are mutually exclusive"
+fi
+if [ -n "$session_dir" ] && [ -z "$session_id" ] && [ -z "$resume_id" ]; then
+  die "--session-dir requires --session-id or --resume"
+fi
+
+case "$model" in -*)
+  die "--model must not start with -"
+esac
+case "$thinking" in -*)
+  die "--thinking must not start with -"
+esac
+[ -n "$tools" ] || die "--tools must not be empty"
+case "$tools" in
+  *$'\n'*|*$'\r'*) die "--tools must not contain newlines" ;;
+esac
+case "$model$thinking$tools" in
+  *$'\n'*|*$'\r'*) die "model, thinking, and tools must not contain control characters" ;;
+esac
+if [ -n "$max_time" ]; then
+  case "$max_time" in
+    -*) die "--max-time must not start with -" ;;
+    *[[:cntrl:]]*) die "--max-time must not contain control characters" ;;
+  esac
+fi
+
+[ -n "$brief" ] || die "missing --brief (the brief file, or - for standard input)"
+command -v "$OMP_BIN" >/dev/null 2>&1 || die "OMP CLI not found: $OMP_BIN (install it or set OMP_BIN)"
+[ -r "$RULES" ] || die "fixed rules not found: $RULES (set OMP_DEV_RULES or keep rules/OMP-DEV-RULES.md next to this script)"
+[ -d "$cwd" ] || die "working directory does not exist: $cwd"
+
+if [ "$brief" = "-" ]; then
+  brief_text=$(cat)
+else
+  [ -r "$brief" ] || die "cannot read the brief: $brief"
+  brief_text=$(cat "$brief")
+fi
+[ -n "${brief_text//[[:space:]]/}" ] || die "the brief is empty"
+
+if [ -n "$session_id" ] || [ -n "$resume_id" ]; then
+  [ -n "$session_dir" ] || session_dir=${OMP_DEV_SESSION_DIR:-${HOME:-}/.dsh/omp-sessions}
+  mkdir -p "$session_dir" || die "cannot create session directory: $session_dir"
+  chmod 700 "$session_dir" || die "cannot set session directory mode to 700: $session_dir"
+fi
+
+state=""
+cleanup() {
+  if [ -n "$state" ]; then rm -rf "$state"; fi
+}
+trap cleanup EXIT
+trap 'exit 143' TERM INT
+
+state=$(mktemp -d "${TMPDIR:-/tmp}/omp-dev-state.XXXXXX") || die "cannot create state directory"
+chmod 700 "$state" || die "cannot set state directory mode to 700: $state"
+overlay="$state/overlay.yml"
+printf 'update:\n  auto: false\nautolearn:\n  enabled: false\n' > "$overlay" \
+  || die "cannot write overlay config: $overlay"
+chmod 600 "$overlay" 2>/dev/null || true
+
+# Import only API-key credentials into the isolated agent directory. The JSON
+# flows from one command to the next over pipes and is never written by this
+# script, echoed, or included in warnings. OMP's own auth import stores the
+# selected API keys in the temporary agent store (agent.db), which the plugin
+# removes with the whole scratch tree after the process group exits. OAuth
+# entries (and anything carrying a refresh token) are deliberately dropped so
+# OMP cannot rotate the user's real login behind its back.
+import_api_keys() {
+  if ! (
+    PI_CODING_AGENT_DIR="$SOURCE_AGENT_DIR" "$OMP_BIN" auth export 2>/dev/null \
+      | node --input-type=module -e '
+let raw = "";
+for await (const chunk of process.stdin) raw += chunk;
+try {
+  const data = JSON.parse(raw);
+  if (!Array.isArray(data?.credentials)) process.exit(1);
+  const credentials = data.credentials.filter((entry) =>
+    entry?.credential?.type === "api_key"
+    && !Object.prototype.hasOwnProperty.call(entry.credential, "refresh"));
+  process.stdout.write(JSON.stringify({ ...data, credentials }));
+} catch {
+  process.exit(1);
+}
+' 2>/dev/null \
+      | PI_CODING_AGENT_DIR="$state/agent" "$OMP_BIN" auth import - >/dev/null 2>&1
+  ); then
+    printf '%s\n' 'omp-dev: warning: could not import API-key credentials from the source OMP agent directory; continuing with environment credentials' >&2
+  fi
+}
+
+if [ "$share_agent" = 1 ]; then
+  # Use the caller's real OMP agent directory. The state directory holds only
+  # the overlay config; PI_CODING_AGENT_DIR is deliberately not set here.
+  :
+else
+  mkdir -p "$state/agent"
+  chmod 700 "$state" "$state/agent"
+  export PI_CODING_AGENT_DIR="$state/agent"
+
+  for name in config.yml models.yml; do
+    if [ -f "$SOURCE_AGENT_DIR/$name" ]; then
+      cp "$SOURCE_AGENT_DIR/$name" "$state/agent/$name"
+    fi
+  done
+  import_api_keys
+fi
+
+export OMP_SKIP_SETUP=1
+export PI_SKIP_VERSION_CHECK=1
+
+prompt="$(cat "$RULES")"
+if [ "$project_instructions" = 1 ]; then
+  project_notes=""
+  for name in AGENTS.md CLAUDE.md; do
+    file="$cwd/$name"
+    if [ -f "$file" ] && [ -r "$file" ]; then
+      content=$(cat "$file")
+      if [ -n "${content//[[:space:]]/}" ]; then
+        project_notes+=$'\n\n## '"$name"$'\n\n'"$content"
+      fi
+    fi
+  done
+  if [ -n "$project_notes" ]; then
+    prompt+=$'\n\n---\n\n# 项目说明文件'"$project_notes"
+  fi
+fi
+prompt+=$'\n\n---\n\n# 本次任务\n\n'"$brief_text"$'\n'
+
+omp_args=(-p --cwd "$cwd" --untrusted-project)
+if [ -n "$session_id" ]; then
+  omp_args+=(--session-id "$session_id" --session-dir "$session_dir")
+elif [ -n "$resume_id" ]; then
+  omp_args+=(--resume "$resume_id" --session-dir "$session_dir")
+else
+  omp_args+=(--no-session)
+fi
+omp_args+=(--no-tools --tools "$tools" --no-skills --no-rules --no-extensions --no-lsp --approval-mode "$approval_mode")
+[ "$mode" = text ] || omp_args+=(--mode "$mode")
+[ -n "$model" ] && omp_args+=(--model "$model")
+[ -n "$thinking" ] && omp_args+=(--thinking "$thinking")
+[ -n "$max_time" ] && omp_args+=(--max-time "$max_time")
+omp_args+=(--config "$overlay")
+if [ "${#configs[@]}" -gt 0 ]; then
+  for config in "${configs[@]}"; do omp_args+=(--config "$config"); done
+fi
+
+cd "$cwd"
+started_at=$(date '+%F %T')
+
+if [ -n "$log" ]; then
+  mkdir -p "$(dirname "$log")" 2>/dev/null || true
+  if : > "$log" 2>/dev/null; then
+    chmod 600 "$log" 2>/dev/null || true
+    set +e
+    "$OMP_BIN" "${omp_args[@]}" "$prompt" \
+      > >(tee -a "$log") \
+      2> >(tee -a "$log" >&2)
+    rc=$?
+    wait 2>/dev/null || true
+    set -e
+  else
+    printf 'omp-dev: warning: could not open log file: %s\n' "$log" >&2
+    set +e
+    "$OMP_BIN" "${omp_args[@]}" "$prompt"
+    rc=$?
+    set -e
+  fi
+else
+  set +e
+  "$OMP_BIN" "${omp_args[@]}" "$prompt"
+  rc=$?
+  set -e
+fi
+
+# Delegation record: one line per run. It must never block the task and never
+# contain credential material.
+record_dir=${OMP_DEV_RECORD_DIR:-${HOME:-}/.dsh}
+record_file="$record_dir/omp-delegations.log"
+brief_first=$(printf '%s\n' "$brief_text" \
+  | grep -v '^[[:space:]]*$' | grep -v '^#' | head -n 1 | cut -c 1-60 || true)
+[ -n "$brief_first" ] || brief_first=$(printf '%s\n' "$brief_text" | grep -v '^[[:space:]]*$' | head -n 1 | cut -c 1-60 || true)
+if mkdir -p "$record_dir" 2>/dev/null; then
+  if [ ! -e "$record_file" ]; then
+    ( : > "$record_file" ) 2>/dev/null || true
+  fi
+  chmod 600 "$record_file" 2>/dev/null || true
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
+    "${rc}" "${model:-user-config}" "$cwd" "$started_at" "$(date '+%F %T')" "$brief_first" \
+    >> "$record_file" 2>/dev/null || true
+fi
+
+exit "$rc"
