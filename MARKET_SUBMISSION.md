@@ -1,6 +1,6 @@
 # dshopen 上架申请
 
-状态：待提交。提交后把 issue 链接填到这里。
+状态：已提交，等待维护者审核。issue：https://github.com/polang233/dsh-plugin-index/issues/1413
 
 ## 标题
 
@@ -67,13 +67,13 @@ Logo：https://raw.githubusercontent.com/A1311981684/dsh-omp-subagent/main/icon.
 
 ## 提交前检查
 
-- [ ] npm 包 `dsh-omp-subagent@0.1.0` 已发布，tarball 200。
-- [ ] GitHub 仓库公开，main 已推送，LICENSE、README、SECURITY、CHANGELOG、截图齐全。
-- [ ] GitHub Release `v0.1.0` 已创建。
-- [ ] 三张 GitHub raw 截图返回 200 且 `content-type: image/png`。
-- [ ] npm 最新版本、`engines.dsh`、`repository`、`cordis.patch.yml` 一致。
-- [ ] issue 用能证明仓库归属的 GitHub 账号提交。
-- [ ] 提交后在 issue/README 记录链接；未收录前不写“已上架”。
+- [x] npm 包 `dsh-omp-subagent@0.1.0` 已发布，tarball 200。
+- [x] GitHub 仓库公开，main 已推送，LICENSE、README、SECURITY、CHANGELOG、截图齐全。
+- [x] GitHub Release `v0.1.0` 已创建。
+- [x] 三张 GitHub raw 截图返回 200 且 `content-type: image/png`。
+- [x] npm 最新版本、`engines.dsh`、`repository`、`cordis.patch.yml` 一致。
+- [x] issue 用能证明仓库归属的 GitHub 账号提交。
+- [x] 提交后在 MARKET_SUBMISSION 记录链接；未收录前不写“已上架”。
 
 ## 脱敏记录
 
@@ -86,6 +86,6 @@ Logo：https://raw.githubusercontent.com/A1311981684/dsh-omp-subagent/main/icon.
 
 ## 提交后记录
 
-- issue：
-- 审核状态：
+- issue：https://github.com/polang233/dsh-plugin-index/issues/1413（OPEN，2026-12-29 提交）
+- 审核状态：等待维护者审核；尚未出现在 dshopen.org 索引，不写“已上架”
 - dshopen 页面：
