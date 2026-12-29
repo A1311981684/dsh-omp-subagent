@@ -1,0 +1,71 @@
+{
+  "name": "dsh-pi-subagent",
+  "version": "0.3.0",
+  "description": "Pi (pi-dev) as a DSH subagent: one pi-dev child process per delegation, projected into an inspectable, durable DSH child session",
+  "author": "Asta Zhao",
+  "license": "MIT",
+  "type": "module",
+  "main": "./lib/index.js",
+  "bin": {
+    "pi-dev": "./bin/pi-dev"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/A1311981684/dsh-pi-subagent.git"
+  },
+  "homepage": "https://github.com/A1311981684/dsh-pi-subagent",
+  "bugs": {
+    "url": "https://github.com/A1311981684/dsh-pi-subagent/issues"
+  },
+  "exports": {
+    ".": {
+      "default": "./lib/index.js"
+    },
+    "./package.json": "./package.json",
+    "./cordis.patch.yml": "./cordis.patch.yml",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "files": [
+    "lib",
+    "icon.svg",
+    "bin",
+    "rules",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "LICENSE",
+    "README.md",
+    "README.zh.md",
+    "scripts",
+    "CHANGELOG.md"
+  ],
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "cordis",
+    "plugin",
+    "subagent",
+    "pi"
+  ],
+  "engines": {
+    "node": "^22.19.0 || >=24.0.0",
+    "dsh": ">=0.4.0-rc.1 <0.5.0-0"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "compatibility": {
+      "dshReleases": {
+        "0.4.0-rc.1+": "compatible"
+      }
+    }
+  },
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.3.0"
+  },
+  "scripts": {
+    "test": "node --test test/",
+    "test:real": "node test/real-pi.mjs"
+  },
+  "icon": "./icon.svg"
+}
